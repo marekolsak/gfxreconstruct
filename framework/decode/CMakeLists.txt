@@ -258,6 +258,8 @@ target_sources(gfxrecon_decode
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_resource_aliasing_groups.h
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_resource_aliasing_groups.cpp
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_replay_consumer_base.h
+                    ${CMAKE_CURRENT_LIST_DIR}/vulkan_command_buffer_profiler.h
+                    ${CMAKE_CURRENT_LIST_DIR}/vulkan_command_buffer_profiler.cpp
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_replay_consumer_base.cpp
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_replay_device_context.h
                     ${CMAKE_CURRENT_LIST_DIR}/vulkan_replay_options.h
@@ -474,6 +476,7 @@ if (${RUN_TESTS})
     target_sources(gfxrecon_decode_test PRIVATE
             ${CMAKE_CURRENT_LIST_DIR}/test/main.cpp
             ${CMAKE_CURRENT_LIST_DIR}/test/test_file_transformer.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/test/test_vulkan_command_buffer_profiler.cpp
             ${CMAKE_CURRENT_LIST_DIR}/test/test_vulkan_command_buffer_util.cpp
             ${CMAKE_CURRENT_LIST_DIR}/test/test_vulkan_consumer_stage.cpp
             ${CMAKE_CURRENT_LIST_DIR}/test/test_vulkan_consumer_stage_corpus.cpp

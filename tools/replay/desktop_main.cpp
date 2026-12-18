@@ -28,11 +28,16 @@
 
 #include "application/application.h"
 #include "decode/file_processor.h"
+#if defined(GFXRECON_ENABLE_VULKAN)
+#include "decode/vulkan_command_buffer_profiler.h"
+#endif
 #include "util/input_file_store.h"
 #include "util/logging.h"
 #include "util/remote_channel.h"
 #include "parse_dump_resources_cli.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -161,6 +166,19 @@ int main(int argc, const char** argv)
             return_code = -1;
         }
     }
+#if defined(GFXRECON_ENABLE_VULKAN)
+    catch (const gfxrecon::decode::VulkanProfilingError& error)
+    {
+        // A failed replay can leave GPU waits whose signals the remaining
+        // trace would have submitted. Neither waiting idle nor destroying
+        // in-flight resources is safe. Let the OS reclaim the device.
+        GFXRECON_WRITE_CONSOLE("Command buffer profiling failed: %s", error.what());
+        gfxrecon::replay::ShutdownRemoteChannel(remote_channel, input_files, false);
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::_Exit(EXIT_FAILURE);
+    }
+#endif
     catch (const std::runtime_error& error)
     {
         GFXRECON_WRITE_CONSOLE("Replay has encountered a fatal error and cannot continue: %s", error.what());

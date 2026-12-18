@@ -173,6 +173,38 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
                std::function<std::shared_ptr<application::Application>(decode::FileProcessor*)> make_application,
                util::RemoteChannel*                                                             remote_channel)
 {
+    const bool profile = arg_parser.IsOptionSet("--profile-cmdbuf");
+    if (profile && arg_parser.IsArgumentSet(kDumpResourcesArgument))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --dump-resources");
+        return false;
+    }
+    if (profile && arg_parser.IsOptionSet("--isolate-render-passes"))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --isolate-render-passes");
+        return false;
+    }
+    if (profile && arg_parser.IsOptionSet(kSyncOption))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --sync");
+        return false;
+    }
+    if (profile && arg_parser.IsOptionSet("--idle-before-submit"))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --idle-before-submit");
+        return false;
+    }
+    if (profile && arg_parser.IsArgumentSet(kLoopFrameArgument))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --loop-frame");
+        return false;
+    }
+    if (profile && arg_parser.IsArgumentSet(kMeasurementRangeArgument))
+    {
+        GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --measurement-frame-range");
+        return false;
+    }
+
     uint32_t loop_frame        = 0;
     uint32_t loop_count        = graphics::FrameLoopInfo::INFINITE_ITERATIONS;
     bool     enable_frame_loop = GetLoopFrame(arg_parser, loop_frame);

@@ -270,6 +270,7 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
 {
     gfxrecon::decode::VulkanReplayOptions replay_options;
     GetReplayOptions(replay_options, arg_parser, filename);
+    replay_options.profile_cmdbuf = arg_parser.IsOptionSet("--profile-cmdbuf");
 
     if (arg_parser.IsOptionSet(kCaptureOption))
     {
@@ -869,6 +870,10 @@ void ReplayVulkanFeature::CompletePreProcessingPass()
 
 void ReplayVulkanFeature::Destroy()
 {
+    if (replay_consumer_ && replay_options_.profile_cmdbuf)
+    {
+        replay_consumer_->FinishCommandBufferProfile(file_processor_->GetCurrentFrameNumber());
+    }
     replay_consumer_.reset();
 
 #if defined(GFXRECON_ENABLE_VULKAN)
