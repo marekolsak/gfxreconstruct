@@ -769,6 +769,7 @@ Optional arguments:
   --surface-index <N>   Restrict rendering to the Nth surface object created.
                         Used with captures that include multiple surfaces.  Default
                         is -1 (render to all surfaces).
+  --profile-cmdbuf      Print primary command buffer GPU times in microseconds.
   --sync                Synchronize after each queue submission with vkQueueWaitIdle.
   --remove-unsupported  Remove unsupported extensions and features from instance
                         and device creation parameters.
@@ -957,6 +958,45 @@ Optional arguments:
               seconds for a connection, then fails. Mutually exclusive with
               --remote-connect.
 ```
+
+### Command buffer profiling
+
+```sh
+gfxrecon-replay --profile-cmdbuf capture.gfxr
+```
+
+Replay writes a bottom-of-pipe timestamp at the beginning and end of each
+primary command buffer recording. It reports their difference in microseconds
+to two decimal places in submission order. A second table sums unrounded
+durations by frame and queue type, with a final row for the entire replay.
+Overlapping work counts toward each command buffer, so these sums can
+exceed elapsed time.
+
+Queue and command buffer IDs are capture handles. Queue types follow the replay
+queue family's capabilities in order of preference (graphics, compute, transfer).
+
+Re-record a command buffer before submitting it again. A second submission
+of the same recording aborts profiled replay. Timestamp support is required
+only for queue families used by profiled submissions. Transfer-only queues
+also require host query reset, which the profiler enables on Vulkan 1.2 or
+newer when supported. Profiling requires a single physical device per
+logical device. A failed queue submission or sparse bind during capture
+or replay invalidates the profile and stops replay.
+
+Profiling rejects `--sync` and `--idle-before-submit`. Waiting for the GPU
+to become idle between submissions can deadlock replay if a pending wait
+depends on a timeline semaphore signal in a later submission.
+
+Use `--profile-cmdbuf` separately from `--dump-resources`,
+`--isolate-render-passes`, `--loop-frame`, and `--measurement-frame-range`
+(`--mfr`). Dumping and isolation can replace or split command buffers,
+looping repeats frame numbers, and profiling covers the entire replay.
+
+Vulkan disallows the inserted commands between suspended and resumed
+rendering instances and around command-buffer-scoped performance queries.
+Profiling rejects a recording that crosses a rendering boundary when it is
+submitted. Discarding or re-recording it is allowed. A conflicting performance
+query stops profiling when the query begins.
 
 ### Frame Warm-Up
 

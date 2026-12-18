@@ -504,19 +504,19 @@ void VulkanReplayConsumer::Process_vkCreateQueryPool(
     const ApiCallInfo&                          call_info,
     args::CreateQueryPool&                      args)
 {
-    VkDevice in_device = MapHandle<VulkanDeviceInfo>(args.device, &CommonObjectInfoTable::GetVkDeviceInfo);
-    const VkQueryPoolCreateInfo* in_pCreateInfo = args.pCreateInfo.GetPointer();
+    auto in_device = GetObjectInfoTable().GetVkDeviceInfo(args.device);
+
     MapStructHandles(args.pCreateInfo.GetMetaStructPointer(), GetObjectInfoTable());
-    const VkAllocationCallbacks* in_pAllocator = GetAllocationCallbacks(&args.pAllocator);
     if (!args.pQueryPool.IsNull()) { args.pQueryPool.SetHandleLength(1); }
-    VkQueryPool* out_pQueryPool = args.pQueryPool.GetHandlePointer();
+    VulkanQueryPoolInfo handle_info;
+    args.pQueryPool.SetConsumerData(0, &handle_info);
 
     PushRecaptureHandleId(args.pQueryPool.GetPointer());
-    VkResult replay_result = GetDeviceTable(in_device)->CreateQueryPool(in_device, in_pCreateInfo, in_pAllocator, out_pQueryPool);
+    VkResult replay_result = OverrideCreateQueryPool(GetDeviceTable(in_device->handle)->CreateQueryPool, args.result, in_device, &args.pCreateInfo, &args.pAllocator, &args.pQueryPool);
     CheckResult("vkCreateQueryPool", args.result, replay_result, call_info);
     ClearRecaptureHandleIds();
 
-    AddHandle<VulkanQueryPoolInfo>(args.device, args.pQueryPool.GetPointer(), out_pQueryPool, &CommonObjectInfoTable::AddVkQueryPoolInfo);
+    AddHandle<VulkanQueryPoolInfo>(args.device, args.pQueryPool.GetPointer(), args.pQueryPool.GetHandlePointer(), std::move(handle_info), &CommonObjectInfoTable::AddVkQueryPoolInfo);
 }
 
 void VulkanReplayConsumer::Process_vkDestroyQueryPool(
@@ -733,14 +733,14 @@ void VulkanReplayConsumer::Process_vkEndCommandBuffer(
     const ApiCallInfo&                          call_info,
     args::EndCommandBuffer&                     args)
 {
-    VkCommandBuffer in_commandBuffer = MapHandle<VulkanCommandBufferInfo>(args.commandBuffer, &CommonObjectInfoTable::GetVkCommandBufferInfo);
+    auto in_commandBuffer = GetObjectInfoTable().GetVkCommandBufferInfo(args.commandBuffer);
 
-    VkResult replay_result = GetDeviceTable(in_commandBuffer)->EndCommandBuffer(in_commandBuffer);
+    VkResult replay_result = OverrideEndCommandBuffer(GetDeviceTable(in_commandBuffer->handle)->EndCommandBuffer, args.result, in_commandBuffer);
     CheckResult("vkEndCommandBuffer", args.result, replay_result, call_info);
 
     if (options_.dumping_resources)
     {
-        resource_dumper_->Process_vkEndCommandBuffer(call_info, GetInjectedDeviceCalls(in_commandBuffer), args.result, in_commandBuffer);
+        resource_dumper_->Process_vkEndCommandBuffer(call_info, GetInjectedDeviceCalls(in_commandBuffer->handle), args.result, in_commandBuffer->handle);
     }
 }
 
@@ -877,14 +877,14 @@ void VulkanReplayConsumer::Process_vkCmdBeginQuery(
     const ApiCallInfo&                          call_info,
     args::CmdBeginQuery&                        args)
 {
-    VkCommandBuffer in_commandBuffer = MapHandle<VulkanCommandBufferInfo>(args.commandBuffer, &CommonObjectInfoTable::GetVkCommandBufferInfo);
-    VkQueryPool in_queryPool = MapHandle<VulkanQueryPoolInfo>(args.queryPool, &CommonObjectInfoTable::GetVkQueryPoolInfo);
+    auto in_commandBuffer = GetObjectInfoTable().GetVkCommandBufferInfo(args.commandBuffer);
+    auto in_queryPool = GetObjectInfoTable().GetVkQueryPoolInfo(args.queryPool);
 
-    GetDeviceTable(in_commandBuffer)->CmdBeginQuery(in_commandBuffer, in_queryPool, args.query, args.flags);
+    OverrideCmdBeginQuery(GetDeviceTable(in_commandBuffer->handle)->CmdBeginQuery, in_commandBuffer, in_queryPool, args.query, args.flags);
 
     if (options_.dumping_resources)
     {
-        resource_dumper_->Process_vkCmdBeginQuery(call_info, GetInjectedDeviceCalls(in_commandBuffer), in_commandBuffer, GetObjectInfoTable().GetVkQueryPoolInfo(args.queryPool), args.query, args.flags);
+        resource_dumper_->Process_vkCmdBeginQuery(call_info, GetInjectedDeviceCalls(in_commandBuffer->handle), in_commandBuffer->handle, in_queryPool, args.query, args.flags);
     }
 }
 
@@ -6260,14 +6260,14 @@ void VulkanReplayConsumer::Process_vkCmdBeginQueryIndexedEXT(
     const ApiCallInfo&                          call_info,
     args::CmdBeginQueryIndexedEXT&              args)
 {
-    VkCommandBuffer in_commandBuffer = MapHandle<VulkanCommandBufferInfo>(args.commandBuffer, &CommonObjectInfoTable::GetVkCommandBufferInfo);
-    VkQueryPool in_queryPool = MapHandle<VulkanQueryPoolInfo>(args.queryPool, &CommonObjectInfoTable::GetVkQueryPoolInfo);
+    auto in_commandBuffer = GetObjectInfoTable().GetVkCommandBufferInfo(args.commandBuffer);
+    auto in_queryPool = GetObjectInfoTable().GetVkQueryPoolInfo(args.queryPool);
 
-    GetDeviceTable(in_commandBuffer)->CmdBeginQueryIndexedEXT(in_commandBuffer, in_queryPool, args.query, args.flags, args.index);
+    OverrideCmdBeginQueryIndexedEXT(GetDeviceTable(in_commandBuffer->handle)->CmdBeginQueryIndexedEXT, in_commandBuffer, in_queryPool, args.query, args.flags, args.index);
 
     if (options_.dumping_resources)
     {
-        resource_dumper_->Process_vkCmdBeginQueryIndexedEXT(call_info, GetInjectedDeviceCalls(in_commandBuffer), in_commandBuffer, GetObjectInfoTable().GetVkQueryPoolInfo(args.queryPool), args.query, args.flags, args.index);
+        resource_dumper_->Process_vkCmdBeginQueryIndexedEXT(call_info, GetInjectedDeviceCalls(in_commandBuffer->handle), in_commandBuffer->handle, in_queryPool, args.query, args.flags, args.index);
     }
 }
 

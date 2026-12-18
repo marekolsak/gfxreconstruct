@@ -80,12 +80,15 @@
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
 
+class VulkanCommandBufferProfiler;
+
 class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
 {
   public:
     VulkanReplayConsumerBase(std::shared_ptr<application::Application> application, const VulkanReplayOptions& options);
 
     ~VulkanReplayConsumerBase() override;
+    void FinishCommandBufferProfile(uint64_t last_full_frame);
 
     void SetCurrentBlockIndex(uint64_t block_index) override;
 
@@ -300,6 +303,9 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
     struct CreateDeviceInfoState
     {
         VkDeviceCreateInfo                        modified_create_info;
+        VkPhysicalDeviceHostQueryResetFeatures    host_reset{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES
+        };
         std::vector<VkDeviceQueueCreateInfo>      modified_queue_create_infos;
         std::vector<const char*>                  modified_extensions;
         std::vector<std::string>                  trim_extensions;
@@ -766,6 +772,26 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
                                          VkDeviceSize               stride,
                                          VkQueryResultFlags         flags);
 
+    VkResult OverrideCreateQueryPool(PFN_vkCreateQueryPool                                      func,
+                                     VkResult                                                   original_result,
+                                     const VulkanDeviceInfo*                                    device,
+                                     const StructPointerDecoder<Decoded_VkQueryPoolCreateInfo>* create,
+                                     const StructPointerDecoder<Decoded_VkAllocationCallbacks>* allocator,
+                                     HandlePointerDecoder<VkQueryPool>*                         pool);
+
+    void OverrideCmdBeginQuery(PFN_vkCmdBeginQuery      func,
+                               VulkanCommandBufferInfo* cb,
+                               VulkanQueryPoolInfo*     pool,
+                               uint32_t                 query,
+                               VkQueryControlFlags      flags);
+
+    void OverrideCmdBeginQueryIndexedEXT(PFN_vkCmdBeginQueryIndexedEXT func,
+                                         VulkanCommandBufferInfo*      cb,
+                                         VulkanQueryPoolInfo*          pool,
+                                         uint32_t                      query,
+                                         VkQueryControlFlags           flags,
+                                         uint32_t                      index);
+
     void OverrideCmdEndQuery(PFN_vkCmdEndQuery        func,
                              VulkanCommandBufferInfo* command_buffer_info,
                              VulkanQueryPoolInfo*     query_pool_info,
@@ -800,6 +826,9 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
                                 VulkanQueryPoolInfo*    query_pool_info,
                                 uint32_t                firstQuery,
                                 uint32_t                queryCount);
+
+    VkResult
+    OverrideEndCommandBuffer(PFN_vkEndCommandBuffer func, VkResult original_result, VulkanCommandBufferInfo* info);
 
     VkResult OverrideQueueSubmit(PFN_vkQueueSubmit                           func,
                                  uint64_t                                    index,
@@ -1989,6 +2018,7 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
                           HandlePointerDecoder<VkShaderEXT>*                   pShaders);
 
     const VulkanReplayOptions& options_;
+    std::unique_ptr<VulkanCommandBufferProfiler> profiler_;
 
     std::unique_ptr<VulkanReplayDumpResources> resource_dumper_;
 

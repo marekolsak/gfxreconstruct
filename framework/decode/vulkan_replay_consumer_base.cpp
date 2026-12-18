@@ -24,6 +24,7 @@
 */
 
 #include "decode/vulkan_replay_consumer_base.h"
+#include "decode/vulkan_command_buffer_profiler.h"
 #include "decode/custom_vulkan_struct_handle_mappers.h"
 #include "decode/descriptor_update_template_decoder.h"
 #include "decode/resource_util.h"
@@ -71,6 +72,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <thread>
@@ -225,6 +227,11 @@ VulkanReplayConsumerBase::VulkanReplayConsumerBase(std::shared_ptr<application::
     load_save_caches_in_same_file(!options.save_pipeline_cache_filename.empty() &&
                                   options.save_pipeline_cache_filename == options.load_pipeline_cache_filename)
 {
+    if (options_.profile_cmdbuf)
+    {
+        profiler_ = std::make_unique<VulkanCommandBufferProfiler>();
+    }
+
     object_info_table_ = CommonObjectInfoTable::GetSingleton();
     assert(object_info_table_);
 
@@ -325,6 +332,18 @@ void VulkanReplayConsumerBase::SavePipelineCachesToFile()
     tracked_pipeline_caches_.clear();
 }
 
+void VulkanReplayConsumerBase::FinishCommandBufferProfile(uint64_t last_full_frame)
+{
+    if (profiler_)
+    {
+        WaitDevicesIdle();
+        object_info_table_->VisitVkDeviceInfo([this](const VulkanDeviceInfo* info) {
+            profiler_->Collect(info->handle, GetInjectedDeviceCalls(info->handle));
+        });
+        profiler_->Report(last_full_frame, std::cout);
+    }
+}
+
 VulkanReplayConsumerBase::~VulkanReplayConsumerBase()
 {
     if (save_pipeline_caches_to_file)
@@ -341,6 +360,13 @@ VulkanReplayConsumerBase::~VulkanReplayConsumerBase()
     if (options_.dumping_resources && resource_dumper_ != nullptr && resource_dumper_->HasPendingBlockSnapshots())
     {
         resource_dumper_->ProcessBlockBoundary(block_index_ + 1);
+    }
+
+    if (profiler_)
+    {
+        object_info_table_->VisitVkDeviceInfo([this](const VulkanDeviceInfo* info) {
+            profiler_->Discard(info->handle, GetInjectedDeviceCalls(info->handle));
+        });
     }
 
     // free per-device replay resources: replacers, command buffer utils, frame warm up, injected timeline semaphores
@@ -4099,6 +4125,32 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
         // to prevent drivers or layers (like RenderDoc) from failing device creation.
         graphics::feature_util::FilterPNextFeatures(&modified_create_info, modified_extensions);
     }
+
+    // Transfer-only queues can write timestamps but cannot execute vkCmdResetQueryPool.
+    if (profiler_ && physical_device_info->parent_info.api_version >= VK_API_VERSION_1_2 &&
+        physical_device_info->replay_device_info->properties->apiVersion >= VK_API_VERSION_1_2)
+    {
+        auto&                     reset = create_state.host_reset;
+        VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &reset };
+        instance_table->GetPhysicalDeviceFeatures2(physical_device, &supported);
+        if (reset.hostQueryReset)
+        {
+            if (auto* core = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceVulkan12Features>(&modified_create_info))
+            {
+                core->hostQueryReset = VK_TRUE;
+            }
+            else if (auto* ext = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceHostQueryResetFeatures>(
+                         &modified_create_info))
+            {
+                ext->hostQueryReset = VK_TRUE;
+            }
+            else
+            {
+                reset.pNext                = const_cast<void*>(modified_create_info.pNext);
+                modified_create_info.pNext = &reset;
+            }
+        }
+    }
 }
 
 VkResult VulkanReplayConsumerBase::PostCreateDeviceUpdateState(VulkanPhysicalDeviceInfo* physical_device_info,
@@ -4192,6 +4244,14 @@ VkResult VulkanReplayConsumerBase::PostCreateDeviceUpdateState(VulkanPhysicalDev
     phys_dev_queue_props.resize(phys_dev_queue_families_count);
     table->GetPhysicalDeviceQueueFamilyProperties(
         physical_device, &phys_dev_queue_families_count, phys_dev_queue_props.data());
+
+    if (profiler_)
+    {
+        profiler_->Register(replay_device,
+                            replay_device_info->properties->limits.timestampPeriod,
+                            phys_dev_queue_props,
+                            create_state.modified_create_info);
+    }
 
     for (uint32_t q = 0; q < create_state.modified_create_info.queueCreateInfoCount; ++q)
     {
@@ -4326,6 +4386,11 @@ void VulkanReplayConsumerBase::ReleaseDeviceResources(const VulkanDeviceInfo* de
     {
         const auto device       = device_info->handle;
         const auto device_table = GetInjectedDeviceCalls(device);
+
+        if (profiler_)
+        {
+            profiler_->Collect(device, device_table);
+        }
 
         // free per-device replay resources before the device is destroyed
         device_contexts_.erase(device_info);
@@ -5212,6 +5277,52 @@ VkResult VulkanReplayConsumerBase::OverrideGetQueryPoolResults(PFN_vkGetQueryPoo
     return result;
 }
 
+VkResult
+VulkanReplayConsumerBase::OverrideCreateQueryPool(PFN_vkCreateQueryPool func,
+                                                  VkResult,
+                                                  const VulkanDeviceInfo*                                    device,
+                                                  const StructPointerDecoder<Decoded_VkQueryPoolCreateInfo>* create,
+                                                  const StructPointerDecoder<Decoded_VkAllocationCallbacks>* allocator,
+                                                  HandlePointerDecoder<VkQueryPool>*                         pool)
+{
+    const auto* info = create->GetPointer();
+    if (profiler_ && info->queryType == VK_QUERY_TYPE_PERFORMANCE_QUERY_KHR)
+    {
+        auto*       pool_info           = static_cast<VulkanQueryPoolInfo*>(pool->GetConsumerData(0));
+        const auto* table               = GetInstanceTable(device->parent);
+        pool_info->command_buffer_scope = VulkanCommandBufferProfiler::HasCommandBufferScope(
+            device->parent, table->EnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR, *info);
+    }
+    return func(device->handle, info, GetAllocationCallbacks(allocator), pool->GetHandlePointer());
+}
+
+void VulkanReplayConsumerBase::OverrideCmdBeginQuery(PFN_vkCmdBeginQuery      func,
+                                                     VulkanCommandBufferInfo* cb,
+                                                     VulkanQueryPoolInfo*     pool,
+                                                     uint32_t                 query,
+                                                     VkQueryControlFlags      flags)
+{
+    if (profiler_)
+    {
+        profiler_->CheckQuery(*cb, pool->command_buffer_scope);
+    }
+    func(cb->handle, pool->handle, query, flags);
+}
+
+void VulkanReplayConsumerBase::OverrideCmdBeginQueryIndexedEXT(PFN_vkCmdBeginQueryIndexedEXT func,
+                                                               VulkanCommandBufferInfo*      cb,
+                                                               VulkanQueryPoolInfo*          pool,
+                                                               uint32_t                      query,
+                                                               VkQueryControlFlags           flags,
+                                                               uint32_t                      index)
+{
+    if (profiler_)
+    {
+        profiler_->CheckQuery(*cb, pool->command_buffer_scope);
+    }
+    func(cb->handle, pool->handle, query, flags, index);
+}
+
 void VulkanReplayConsumerBase::OverrideCmdEndQuery(PFN_vkCmdEndQuery        func,
                                                    VulkanCommandBufferInfo* command_buffer_info,
                                                    VulkanQueryPoolInfo*     query_pool_info,
@@ -5347,6 +5458,14 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit(PFN_vkQueueSubmit        
     GFXRECON_ASSERT(current_submits_span.size() == submitCount);
 
     auto submit_info_data = pSubmits->GetMetaStructPointer();
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(original_result, "vkQueueSubmit", "capture");
+        for (const auto& submit : pSubmits->GetMetaStructSpan())
+        {
+            profiler_->Submit(GetFrameNumber(), *queue_info, submit);
+        }
+    }
 
     VkFence fence = VK_NULL_HANDLE;
     if (fence_info != nullptr)
@@ -5518,6 +5637,11 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit(PFN_vkQueueSubmit        
             queue_info->handle, static_cast<uint32_t>(current_submits_span.size()), current_submits_span.data(), fence);
     }
 
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(result, "vkQueueSubmit", "replay");
+    }
+
     // update terminal event-state / query-availability for the submitted command-buffers
     if ((track_event_state_ || track_query_state_) && submit_info_data != nullptr)
     {
@@ -5624,6 +5748,14 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit2(PFN_vkQueueSubmit2      
     GFXRECON_ASSERT(current_submits_span.size() == submitCount);
 
     auto submit_info_data = pSubmits->GetMetaStructPointer();
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(original_result, "vkQueueSubmit2", "capture");
+        for (const auto& submit : pSubmits->GetMetaStructSpan())
+        {
+            profiler_->Submit(GetFrameNumber(), *queue_info, submit);
+        }
+    }
 
     VkFence fence = VK_NULL_HANDLE;
     if (fence_info != nullptr)
@@ -5796,6 +5928,11 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit2(PFN_vkQueueSubmit2      
             queue_info->handle, static_cast<uint32_t>(current_submits_span.size()), current_submits_span.data(), fence);
     }
 
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(result, "vkQueueSubmit2", "replay");
+    }
+
     // update terminal event-state / query-availability for the submitted command-buffers
     if ((track_event_state_ || track_query_state_) && submit_info_data != nullptr)
     {
@@ -5899,6 +6036,11 @@ VulkanReplayConsumerBase::OverrideQueueBindSparse(PFN_vkQueueBindSparse         
     const auto* meta_bind_infos = pBindInfo->GetMetaStructPointer();
     const auto* bind_infos      = pBindInfo->GetPointer();
     VkFence     fence           = VK_NULL_HANDLE;
+
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(original_result, "vkQueueBindSparse", "capture");
+    }
 
     if (fence_info != nullptr)
     {
@@ -6169,6 +6311,11 @@ VulkanReplayConsumerBase::OverrideQueueBindSparse(PFN_vkQueueBindSparse         
                                                 allocator_img_mem_datas.data(),
                                                 img_mem_prop_flags.data());
         }
+    }
+
+    if (profiler_ && !loading_trim_state_)
+    {
+        profiler_->CheckSubmission(result, "vkQueueBindSparse", "replay");
     }
 
     if (result == VK_SUCCESS)
@@ -6584,6 +6731,11 @@ void VulkanReplayConsumerBase::OverrideCmdExecuteCommands(PFN_vkCmdExecuteComman
     {
         auto* secondary_cmd_buffer_info = object_info_table_->GetVkCommandBufferInfo(pCommandBuffers->GetPointer()[i]);
         GFXRECON_ASSERT(secondary_cmd_buffer_info != nullptr);
+        if (profiler_)
+        {
+            const auto& boundaries = secondary_cmd_buffer_info->rendering_boundaries;
+            in_commandBuffer->rendering_boundaries.Append(boundaries.resumes, boundaries.suspends);
+        }
         if (!secondary_cmd_buffer_info->addresses_to_replace.empty())
         {
             in_commandBuffer->addresses_to_replace.insert(secondary_cmd_buffer_info->addresses_to_replace.begin(),
@@ -11923,6 +12075,7 @@ void VulkanReplayConsumerBase::ClearCommandBufferInfo(VulkanCommandBufferInfo* c
 {
     GFXRECON_ASSERT(command_buffer_info != nullptr)
     command_buffer_info->is_frame_boundary = false;
+    command_buffer_info->rendering_boundaries = {};
     command_buffer_info->render_pass_contexts.Reset();
     command_buffer_info->dynamic_rendering_contexts.clear();
     command_buffer_info->image_layout_barriers.clear();
@@ -11988,9 +12141,26 @@ VkResult VulkanReplayConsumerBase::OverrideBeginCommandBuffer(
     if (res == VK_SUCCESS)
     {
         res = func(command_buffer, begin_info);
+        if (profiler_ && res == VK_SUCCESS && command_buffer_info->level == VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+        {
+            auto* device = GetObjectInfoTable().GetVkDeviceInfo(command_buffer_info->parent_id);
+            auto* pool   = GetObjectInfoTable().GetVkCommandPoolInfo(command_buffer_info->pool_id);
+            profiler_->Begin(
+                device->handle, pool->family_index, *command_buffer_info, GetInjectedDeviceCalls(device->handle));
+        }
     }
 
     return res;
+}
+
+VkResult
+VulkanReplayConsumerBase::OverrideEndCommandBuffer(PFN_vkEndCommandBuffer func, VkResult, VulkanCommandBufferInfo* info)
+{
+    if (profiler_ && info->level == VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+    {
+        profiler_->End(*info, GetInjectedDeviceCalls(info->handle));
+    }
+    return func(info->handle);
 }
 
 VkResult VulkanReplayConsumerBase::OverrideResetCommandBuffer(PFN_vkResetCommandBuffer  func,
@@ -12041,6 +12211,7 @@ VkResult VulkanReplayConsumerBase::OverrideCreateCommandPool(
 
         modified_create_info.queueFamilyIndex =
             MapQueueFamilyIndex(device_info, modified_create_info.queueFamilyIndex, queue_create_flags);
+        command_pool_info->family_index = modified_create_info.queueFamilyIndex;
         create_info = &modified_create_info;
     }
 
@@ -12615,6 +12786,12 @@ void VulkanReplayConsumerBase::OverrideCmdBeginRendering(
     const Decoded_VkRenderingInfo* rendering_info_meta = rendering_info_decoder->GetMetaStructPointer();
     if ((rendering_info != nullptr) && (rendering_info_meta != nullptr))
     {
+        if (profiler_)
+        {
+            const auto flags = rendering_info->flags;
+            command_buffer_info->rendering_boundaries.Append((flags & VK_RENDERING_RESUMING_BIT) != 0,
+                                                             (flags & VK_RENDERING_SUSPENDING_BIT) != 0);
+        }
         VulkanCommandBufferInfo::DynamicRenderingContext context;
 
         if ((rendering_info->pColorAttachments != nullptr) && (rendering_info_meta->pColorAttachments != nullptr))
