@@ -508,6 +508,10 @@ bool BlockProcessor::SetActiveFile(const std::string& filename, bool execute_til
             return false;
         }
 
+        if (input_file_callback_)
+        {
+            input_file_callback_(filename);
+        }
         stream_cache_.Insert(active_file);
     }
 

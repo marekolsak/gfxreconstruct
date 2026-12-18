@@ -31,7 +31,7 @@
 #define GFXRECON_REPLAY_SETTINGS_H
 
 const char kOptions[] =
-    "-h|--help,--version,--log-debugview,--no-debug-popup,--paused,--sync,--remove-unsupported,--validate,"
+    "-h|--help,--version,--log-debugview,--no-debug-popup,--paused,--sync,--profile-cmdbuf,--remove-unsupported,--validate,"
     "--debug-device-lost,--create-dummy-allocations,--screenshot-all,--screenshot-results,"
     "--qamr|--quit-after-measurement-range,"
     "--fmr|--flush-measurement-range,--flush-inside-measurement-range,--pbi-all,--preload-measurement-range,"
@@ -39,7 +39,7 @@ const char kOptions[] =
     "--dump-resources-modifiable-state-only";
 
 const char kArguments[] =
-    "--log-level,--log-file,--cpu-mask,--gpu,--pause-frame,--wsi,--screenshots,--screenshot-interval,"
+    "--dot-graph,--log-level,--log-file,--cpu-mask,--gpu,--pause-frame,--wsi,--screenshots,--screenshot-interval,"
     "--screenshot-format,--screenshot-dir,--screenshot-prefix,--screenshot-size,--screenshot-scale,"
     "--mfr|--measurement-frame-range,--fw|--force-windowed,--fwo|--force-windowed-origin,--measurement-file,"
     "--dump-resources,--dump-resources-dir,--dump-resources-image-format,--pbis,"
@@ -275,6 +275,9 @@ static void PrintUsage(const char* exe_name)
     GFXRECON_WRITE_CONSOLE("                  \tauto (default): Picks the same surface as at capture time if");
     GFXRECON_WRITE_CONSOLE("                  \t                possible, otherwise picks a surface available");
     GFXRECON_WRITE_CONSOLE("                  \t                on the replay device");
+    GFXRECON_WRITE_CONSOLE("  --profile-cmdbuf\tTime each submitted Vulkan primary command buffer in microseconds.");
+    GFXRECON_WRITE_CONSOLE("                  \tEach recording may only be submitted once.");
+    GFXRECON_WRITE_CONSOLE("  --dot-graph <file>\tWrite the last full frame as DOT (requires --profile-cmdbuf).");
     GFXRECON_WRITE_CONSOLE("  --sync\t\tSynchronize after each queue submission with vkQueueWaitIdle.");
     GFXRECON_WRITE_CONSOLE("  --remove-unsupported\tRemove unsupported extensions and features from instance");
     GFXRECON_WRITE_CONSOLE("                      \tand device creation parameters.");

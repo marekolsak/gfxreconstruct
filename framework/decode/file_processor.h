@@ -95,6 +95,14 @@ class FileProcessor
         d.erase(std::remove(d.begin(), d.end(), decoder), d.end());
     }
 
+    // Register before Initialize(). With async processing the callback runs on
+    // the reader thread and must remain valid until the processor is destroyed.
+    void SetInputFileCallback(std::function<void(const std::string&)> callback)
+    {
+        GFXRECON_ASSERT(block_processor_ && !frame_processing_initialized_);
+        block_processor_->SetInputFileCallback(std::move(callback));
+    }
+
     bool Initialize(const std::string& filename);
 
     // Called implicitly by ProcessAllFrames() and directly by Application::Run()

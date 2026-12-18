@@ -279,6 +279,7 @@ struct VulkanQueryPoolInfo : public VulkanObjectInfo<VkQueryPool>
 {
     // Terminal per-query availability in stream order: host resets apply immediately, device query ops at
     // submit-time. Bounds VK_QUERY_RESULT_WAIT_BIT injection in vkGetQueryPoolResults to available queries.
+    bool command_buffer_scope{ false };
     std::vector<bool> latched_query_available;
 };
 
@@ -780,12 +781,31 @@ struct VulkanShaderEXTInfo : VulkanObjectInfoAsync<VkShaderEXT>
 
 struct VulkanCommandPoolInfo : public VulkanPoolInfo<VkCommandPool>
 {
+    uint32_t                 family_index = 0;
     VkCommandPoolCreateFlags create_flags = 0;
 };
 
 struct VulkanCommandBufferInfo : public VulkanPoolObjectInfo<VkCommandBuffer>
 {
     VkCommandBufferLevel level{ VK_COMMAND_BUFFER_LEVEL_PRIMARY };
+
+    // Unmatched dynamic rendering boundaries, including executed secondaries.
+    struct RenderingBoundaries
+    {
+        bool resumes = false;
+        bool suspends = false;
+
+        void Append(bool resume, bool suspend)
+        {
+            if (resume)
+            {
+                resumes |= !suspends;
+                suspends = false;
+            }
+            suspends |= suspend;
+        }
+    } rendering_boundaries;
+
     bool is_frame_boundary{ false };
 
     struct

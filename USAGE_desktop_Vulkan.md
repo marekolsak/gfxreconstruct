@@ -769,6 +769,8 @@ Optional arguments:
   --surface-index <N>   Restrict rendering to the Nth surface object created.
                         Used with captures that include multiple surfaces.  Default
                         is -1 (render to all surfaces).
+  --profile-cmdbuf      Print primary command buffer GPU times in microseconds.
+  --dot-graph <file>    Write the last full frame as DOT. Requires --profile-cmdbuf.
   --sync                Synchronize after each queue submission with vkQueueWaitIdle.
   --remove-unsupported  Remove unsupported extensions and features from instance
                         and device creation parameters.
@@ -957,6 +959,53 @@ Optional arguments:
               seconds for a connection, then fails. Mutually exclusive with
               --remote-connect.
 ```
+
+### Command buffer profiling
+
+```sh
+gfxrecon-replay --profile-cmdbuf --dot-graph frame.dot capture.gfxr
+dot -Tsvg frame.dot -o frame.svg
+```
+
+Replay writes a bottom-of-pipe timestamp at the beginning and end of each
+primary command buffer recording. It reports their difference in microseconds
+to two decimal places in submission order. A second table sums unrounded
+durations by frame and queue type, with a final row for the entire replay.
+Overlapping work counts toward each command buffer, so these sums can
+exceed elapsed time.
+
+Queue and command buffer IDs are capture handles. Queue types follow the replay
+queue family's capabilities in order of preference (graphics, compute, transfer).
+
+Re-record a command buffer before submitting it again. A second submission
+of the same recording aborts profiled replay. Timestamp support is required
+only for queue families used by profiled submissions. Transfer-only queues
+also require host query reset, which the profiler enables on Vulkan 1.2 or
+newer when supported. Profiling requires a single physical device per
+logical device. A failed queue submission or sparse bind during capture
+or replay invalidates the profile and stops replay.
+
+Use `--profile-cmdbuf` separately from `--dump-resources`,
+`--isolate-render-passes` and `--loop-frame`. Dumping and isolation can
+replace or split command buffers, and looping repeats frame numbers.
+
+Vulkan disallows the inserted commands between suspended and resumed
+rendering instances and around command-buffer-scoped performance queries.
+Profiling rejects a recording that crosses a rendering boundary when it is
+submitted. Discarding or re-recording it is allowed. A conflicting performance
+query stops profiling when the query begins.
+
+The `--dot-graph` output must be distinct from the main capture and all
+referenced files opened during replay, including aliases of those files.
+The graph shows each submitted recording in the last complete frame.
+Each shaded cluster groups the command buffers from one queue submit
+call, including all its batches. Its label matches the `sub_index` in
+`gfxrecon-convert` output. Dashed arrows show queue order within and between
+clusters. Solid arrows connect the last command buffer of a signaling batch
+to the first of a waiting batch, following binary and timeline semaphores
+through empty batches and sparse binds. Sparse binds add no implicit
+queue-order edges. Dependencies outside the frame and host synchronization
+are omitted.
 
 ### Frame Warm-Up
 
