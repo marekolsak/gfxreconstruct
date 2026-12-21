@@ -2325,11 +2325,11 @@ void VulkanReplayConsumer::Process_vkSignalSemaphore(
     const ApiCallInfo&                          call_info,
     args::SignalSemaphore&                      args)
 {
-    VkDevice in_device = MapHandle<VulkanDeviceInfo>(args.device, &CommonObjectInfoTable::GetVkDeviceInfo);
-    const VkSemaphoreSignalInfo* in_pSignalInfo = args.pSignalInfo.GetPointer();
+    auto in_device = GetObjectInfoTable().GetVkDeviceInfo(args.device);
+
     MapStructHandles(args.pSignalInfo.GetMetaStructPointer(), GetObjectInfoTable());
 
-    VkResult replay_result = GetDeviceTable(in_device)->SignalSemaphore(in_device, in_pSignalInfo);
+    VkResult replay_result = OverrideSignalSemaphore(GetDeviceTable(in_device->handle)->SignalSemaphore, args.result, in_device, &args.pSignalInfo);
     CheckResult("vkSignalSemaphore", args.result, replay_result, call_info);
 }
 
@@ -4802,11 +4802,11 @@ void VulkanReplayConsumer::Process_vkSignalSemaphoreKHR(
     const ApiCallInfo&                          call_info,
     args::SignalSemaphoreKHR&                   args)
 {
-    VkDevice in_device = MapHandle<VulkanDeviceInfo>(args.device, &CommonObjectInfoTable::GetVkDeviceInfo);
-    const VkSemaphoreSignalInfo* in_pSignalInfo = args.pSignalInfo.GetPointer();
+    auto in_device = GetObjectInfoTable().GetVkDeviceInfo(args.device);
+
     MapStructHandles(args.pSignalInfo.GetMetaStructPointer(), GetObjectInfoTable());
 
-    VkResult replay_result = GetDeviceTable(in_device)->SignalSemaphoreKHR(in_device, in_pSignalInfo);
+    VkResult replay_result = OverrideSignalSemaphore(GetDeviceTable(in_device->handle)->SignalSemaphoreKHR, args.result, in_device, &args.pSignalInfo);
     CheckResult("vkSignalSemaphoreKHR", args.result, replay_result, call_info);
 }
 

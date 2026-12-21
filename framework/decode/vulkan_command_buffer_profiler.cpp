@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "decode/vulkan_command_buffer_profiler.h"
-#include "decode/vulkan_object_info.h"
+#include "decode/common_object_info_table.h"
 #include "generated/generated_vulkan_struct_decoders.h"
 #include "decode/vulkan_replay_options.h"
 #include "graphics/vulkan_feature_util.h"
@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iomanip>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -626,11 +627,12 @@ void VulkanCommandBufferProfiler::CheckQuery(const VulkanCommandBufferInfo& cb, 
 
 VulkanCommandBufferProfiler::Batch& VulkanCommandBufferProfiler::AddBatch(uint64_t frame, const VulkanQueueInfo& queue)
 {
-    const auto flags  = devices_.at(queue.parent).families.at(queue.family_index).queueFlags;
-    auto&      batch  = batches_.emplace_back();
-    batch.frame       = frame;
-    batch.queue       = queue.capture_id;
-    batch.queue_flags = flags;
+    const auto flags   = devices_.at(queue.parent).families.at(queue.family_index).queueFlags;
+    auto&      batch   = batches_.emplace_back();
+    batch.submit_index = submit_index_;
+    batch.frame        = frame;
+    batch.queue        = queue.capture_id;
+    batch.queue_flags  = flags;
     if (queue.remapped_compute)
     {
         batch.queue_flags = VK_QUEUE_COMPUTE_BIT;
@@ -662,18 +664,71 @@ void VulkanCommandBufferProfiler::AddRecording(Batch& batch, Id id)
 
 void VulkanCommandBufferProfiler::Submit(uint64_t                    frame,
                                          const VulkanQueueInfo&      queue,
-                                         const Decoded_VkSubmitInfo& submit)
+                                         const Decoded_VkSubmitInfo& submit,
+                                         CommonObjectInfoTable&      objects)
 {
     auto& batch = AddBatch(frame, queue);
     for (auto id : submit.pCommandBuffers.GetSpan())
     {
         AddRecording(batch, id);
     }
+    if (graph_enabled_)
+    {
+        AddSemaphores(batch, submit, objects);
+    }
+}
+
+void VulkanCommandBufferProfiler::BindSparse(uint64_t                        frame,
+                                             const VulkanQueueInfo&          queue,
+                                             const Decoded_VkBindSparseInfo& bind,
+                                             CommonObjectInfoTable&          objects)
+{
+    if (graph_enabled_)
+    {
+        auto& batch  = AddBatch(frame, queue);
+        batch.sparse = true;
+        AddSemaphores(batch, bind, objects);
+    }
+}
+
+// VkSubmitInfo and VkBindSparseInfo both use parallel arrays for timeline values.
+template <typename T>
+void VulkanCommandBufferProfiler::AddSemaphores(Batch& batch, const T& submit, CommonObjectInfoTable& objects)
+{
+    const auto* timeline = graphics::vulkan_struct_get_pnext<VkTimelineSemaphoreSubmitInfo>(submit.decoded_value);
+    auto add = [&](std::vector<Semaphore>& list, std::span<const Id> ids, uint32_t count, const uint64_t* values) {
+        for (size_t i = 0; i < ids.size(); ++i)
+        {
+            const auto* info = objects.GetVkSemaphoreInfo(ids[i]);
+            if (!info || !info->is_timeline)
+            {
+                list.push_back({ ids[i], 0, false });
+                continue;
+            }
+            if (!values || i >= count)
+            {
+                throw VulkanProfilingError("Missing timeline value for semaphore " + std::to_string(ids[i]));
+            }
+            if (values[i] > info->initial_value)
+            {
+                list.push_back({ ids[i], values[i], true });
+            }
+        }
+    };
+    add(batch.waits,
+        submit.pWaitSemaphores.GetSpan(),
+        timeline ? timeline->waitSemaphoreValueCount : 0,
+        timeline ? timeline->pWaitSemaphoreValues : nullptr);
+    add(batch.signals,
+        submit.pSignalSemaphores.GetSpan(),
+        timeline ? timeline->signalSemaphoreValueCount : 0,
+        timeline ? timeline->pSignalSemaphoreValues : nullptr);
 }
 
 void VulkanCommandBufferProfiler::Submit(uint64_t                     frame,
                                          const VulkanQueueInfo&       queue,
-                                         const Decoded_VkSubmitInfo2& submit)
+                                         const Decoded_VkSubmitInfo2& submit,
+                                         CommonObjectInfoTable&       objects)
 {
     auto& batch = AddBatch(frame, queue);
     if (submit.pCommandBufferInfos)
@@ -683,6 +738,27 @@ void VulkanCommandBufferProfiler::Submit(uint64_t                     frame,
             AddRecording(batch, entry.commandBuffer);
         }
     }
+    if (!graph_enabled_)
+    {
+        return;
+    }
+    auto add = [&](std::vector<Semaphore>& list, const auto* entries) {
+        if (!entries)
+        {
+            return;
+        }
+        for (const auto& entry : entries->GetMetaStructSpan())
+        {
+            auto*          info  = objects.GetVkSemaphoreInfo(entry.semaphore);
+            const uint64_t value = entry.decoded_value->value;
+            if (!info || !info->is_timeline || value > info->initial_value)
+            {
+                list.push_back({ entry.semaphore, value, info && info->is_timeline });
+            }
+        }
+    };
+    add(batch.waits, submit.pWaitSemaphoreInfos);
+    add(batch.signals, submit.pSignalSemaphoreInfos);
 }
 
 void VulkanCommandBufferProfiler::Collect(VkDevice device, const graphics::VulkanInjectedDeviceCalls& calls)
@@ -762,6 +838,14 @@ void VulkanCommandBufferProfiler::Discard(VkDevice device, const graphics::Vulka
         vk->ReleaseProfilingLockKHR(device);
     }
     devices_.erase(it);
+}
+
+void VulkanCommandBufferProfiler::HostSignal(format::HandleId semaphore, uint64_t value)
+{
+    if (graph_enabled_)
+    {
+        host_signals_[semaphore].push_back(value);
+    }
 }
 
 static std::string FormatMicroseconds(double us)
@@ -941,6 +1025,152 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
     }
     print_totals("Total", total);
     output.flags(flags);
+}
+
+void VulkanCommandBufferProfiler::WriteGraph(uint64_t frame, std::ostream& out) const
+{
+    // Timeline waits can precede their signal in host submission order. Include earlier
+    // signals when matching values, then discard dependencies outside this frame.
+    std::map<Id, std::map<uint64_t, size_t>> timeline;
+    for (size_t i = 0; i < batches_.size(); ++i)
+    {
+        for (const auto& signal : batches_[i].signals)
+        {
+            if (signal.timeline)
+            {
+                timeline[signal.id][signal.value] = i;
+            }
+        }
+    }
+
+    // A host signal can satisfy a wait before a higher GPU signal. It has no source node.
+    for (const auto& [id, values] : host_signals_)
+    {
+        for (uint64_t value : values)
+        {
+            timeline[id][value] = batches_.size();
+        }
+    }
+
+    out << "digraph frame_" << frame << " {\n";
+    std::map<uint64_t, std::vector<size_t>> clusters;
+    std::map<Id, size_t>                    previous;
+    std::map<Id, size_t>                    binary;
+    std::map<size_t, std::vector<size_t>>   waits;
+    std::map<size_t, size_t>                predecessor;
+    for (size_t i = 0; i < batches_.size(); ++i)
+    {
+        const auto& batch = batches_[i];
+        if (batch.frame != frame)
+        {
+            continue;
+        }
+        // Sparse binds participate in explicit semaphore chains but have no
+        // implicit order relative to command buffers on the same queue.
+        if (!batch.sparse)
+        {
+            auto prev = previous.find(batch.queue);
+            if (prev != previous.end())
+            {
+                predecessor[i] = prev->second;
+            }
+            previous[batch.queue] = i;
+        }
+        for (const auto& wait : batch.waits)
+        {
+            if (wait.timeline)
+            {
+                const auto& signals = timeline[wait.id];
+                auto        signal  = signals.lower_bound(wait.value);
+                if (signal != signals.end() && signal->second < batches_.size() &&
+                    batches_[signal->second].frame == frame)
+                {
+                    waits[i].push_back(signal->second);
+                }
+            }
+            else
+            {
+                auto signal = binary.find(wait.id);
+                if (signal != binary.end())
+                {
+                    waits[i].push_back(signal->second);
+                    binary.erase(signal);
+                }
+            }
+        }
+        for (const auto& signal : batch.signals)
+        {
+            if (!signal.timeline)
+            {
+                binary[signal.id] = i;
+            }
+        }
+        for (size_t j = 0; j < batch.nodes.size(); ++j)
+        {
+            size_t      node = batch.nodes[j];
+            const auto& r    = recordings_[node];
+            clusters[batch.submit_index].push_back(node);
+            out << "  n" << node << " [label=\"Command buffer (" << batch.queue << ", " << batch.QueueType() << ", "
+                << r.id << "): " << FormatMicroseconds(r.us) << " us\"];\n";
+            if (j)
+            {
+                out << "  n" << batch.nodes[j - 1] << " -> n" << node << " [style=dashed];\n";
+            }
+        }
+    }
+
+    // Group all nonempty batches from one API call. Keep edges at graph scope
+    // so a dependency never pulls a node into another submission's cluster.
+    for (const auto& [index, nodes] : clusters)
+    {
+        out << "  subgraph cluster_submit_" << index << " {\n"
+            << "    label=\"Submit " << index << "\";\n"
+            << "    style=\"rounded,filled\"; color=\"#cbd5e1\"; fillcolor=\"#f1f5f9\";\n";
+        for (size_t node : nodes)
+        {
+            out << "    n" << node << ";\n";
+        }
+        out << "  }\n";
+    }
+
+    // Walk backwards through empty submits. A path containing any semaphore wait
+    // is a solid dependency. Pure queue order is dashed.
+    for (size_t i = 0; i < batches_.size(); ++i)
+    {
+        const auto& batch = batches_[i];
+        if (batch.frame != frame || batch.nodes.empty())
+        {
+            continue;
+        }
+        std::vector<std::pair<size_t, bool>> pending{ { i, false } };
+        std::set<std::pair<size_t, bool>>    visited;
+        while (!pending.empty())
+        {
+            auto [index, semaphore] = pending.back();
+            pending.pop_back();
+            if (!visited.emplace(index, semaphore).second)
+            {
+                continue;
+            }
+            const auto& nodes = batches_[index].nodes;
+            if (index != i && !nodes.empty())
+            {
+                out << "  n" << nodes.back() << " -> n" << batch.nodes.front()
+                    << (semaphore ? ";\n" : " [style=dashed];\n");
+                continue;
+            }
+            auto prev = predecessor.find(index);
+            if (prev != predecessor.end())
+            {
+                pending.emplace_back(prev->second, semaphore);
+            }
+            for (size_t src : waits[index])
+            {
+                pending.emplace_back(src, true);
+            }
+        }
+    }
+    out << "}\n";
 }
 
 GFXRECON_END_NAMESPACE(decode)

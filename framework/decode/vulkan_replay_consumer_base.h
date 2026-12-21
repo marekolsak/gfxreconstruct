@@ -1554,6 +1554,11 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
                                              VulkanCommandBufferInfo*                            command_buffer_info,
                                              StructPointerDecoder<Decoded_VkDebugUtilsLabelEXT>* label_info_decoder);
 
+    VkResult OverrideSignalSemaphore(PFN_vkSignalSemaphore                                      func,
+                                     VkResult                                                   original_result,
+                                     const VulkanDeviceInfo*                                    device_info,
+                                     const StructPointerDecoder<Decoded_VkSemaphoreSignalInfo>* info);
+
     VkResult OverrideWaitSemaphores(PFN_vkWaitSemaphores                                     func,
                                     VkResult                                                 original_result,
                                     const VulkanDeviceInfo*                                  device_info,

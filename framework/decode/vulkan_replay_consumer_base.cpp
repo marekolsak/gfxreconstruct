@@ -72,6 +72,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -229,7 +230,7 @@ VulkanReplayConsumerBase::VulkanReplayConsumerBase(std::shared_ptr<application::
 {
     if (options_.profile_cmdbuf)
     {
-        profiler_ = std::make_unique<VulkanCommandBufferProfiler>();
+        profiler_ = std::make_unique<VulkanCommandBufferProfiler>(!options_.dot_graph.empty());
     }
 
     object_info_table_ = CommonObjectInfoTable::GetSingleton();
@@ -341,6 +342,17 @@ void VulkanReplayConsumerBase::FinishCommandBufferProfile(uint64_t last_full_fra
             profiler_->Collect(info->handle, GetInjectedDeviceCalls(info->handle));
         });
         profiler_->Report(last_full_frame, std::cout);
+        if (!options_.dot_graph.empty())
+        {
+            if (!last_full_frame)
+            {
+                throw std::runtime_error("No complete frame for --dot-graph");
+            }
+            std::ofstream out(util::filepath::PathFromUtf8(options_.dot_graph));
+            out.exceptions(std::ios::badbit | std::ios::failbit);
+            profiler_->WriteGraph(last_full_frame, out);
+            out.close();
+        }
     }
 }
 
@@ -5643,12 +5655,16 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit(PFN_vkQueueSubmit        
     GFXRECON_ASSERT(current_submits_span.size() == submitCount);
 
     auto submit_info_data = pSubmits->GetMetaStructPointer();
+    if (profiler_)
+    {
+        profiler_->AdvanceSubmitIndex();
+    }
     if (profiler_ && !loading_trim_state_)
     {
         profiler_->CheckSubmission(original_result, "vkQueueSubmit", "capture");
         for (const auto& submit : pSubmits->GetMetaStructSpan())
         {
-            profiler_->Submit(GetFrameNumber(), *queue_info, submit);
+            profiler_->Submit(GetFrameNumber(), *queue_info, submit, GetObjectInfoTable());
         }
     }
 
@@ -5933,12 +5949,16 @@ VkResult VulkanReplayConsumerBase::OverrideQueueSubmit2(PFN_vkQueueSubmit2      
     GFXRECON_ASSERT(current_submits_span.size() == submitCount);
 
     auto submit_info_data = pSubmits->GetMetaStructPointer();
+    if (profiler_)
+    {
+        profiler_->AdvanceSubmitIndex();
+    }
     if (profiler_ && !loading_trim_state_)
     {
         profiler_->CheckSubmission(original_result, "vkQueueSubmit2", "capture");
         for (const auto& submit : pSubmits->GetMetaStructSpan())
         {
-            profiler_->Submit(GetFrameNumber(), *queue_info, submit);
+            profiler_->Submit(GetFrameNumber(), *queue_info, submit, GetObjectInfoTable());
         }
     }
 
@@ -6225,6 +6245,10 @@ VulkanReplayConsumerBase::OverrideQueueBindSparse(PFN_vkQueueBindSparse         
     if (profiler_ && !loading_trim_state_)
     {
         profiler_->CheckSubmission(original_result, "vkQueueBindSparse", "capture");
+        for (const auto& bind : pBindInfo->GetMetaStructSpan())
+        {
+            profiler_->BindSparse(GetFrameNumber(), *queue_info, bind, GetObjectInfoTable());
+        }
     }
 
     if (fence_info != nullptr)
@@ -10472,6 +10496,11 @@ VulkanReplayConsumerBase::OverrideQueuePresentKHR(PFN_vkQueuePresentKHR         
 {
     assert((queue_info != nullptr) && (pPresentInfo != nullptr) && !pPresentInfo->IsNull());
 
+    if (profiler_)
+    {
+        profiler_->AdvanceSubmitIndex();
+    }
+
     VkResult   result             = VK_SUCCESS;
     const auto present_info       = pPresentInfo->GetPointer();
     auto       present_info_data  = pPresentInfo->GetMetaStructPointer();
@@ -13530,6 +13559,20 @@ VkResult VulkanReplayConsumerBase::OverrideGetPhysicalDeviceToolProperties(
         *pToolCount->GetOutputPointer() = 0;
         return VK_SUCCESS;
     }
+}
+
+VkResult
+VulkanReplayConsumerBase::OverrideSignalSemaphore(PFN_vkSignalSemaphore func,
+                                                  VkResult,
+                                                  const VulkanDeviceInfo* device_info,
+                                                  const StructPointerDecoder<Decoded_VkSemaphoreSignalInfo>* info)
+{
+    const VkResult result = func(device_info->handle, info->GetPointer());
+    if (profiler_ && result == VK_SUCCESS)
+    {
+        profiler_->HostSignal(info->GetMetaStructPointer()->semaphore, info->GetPointer()->value);
+    }
+    return result;
 }
 
 VkResult

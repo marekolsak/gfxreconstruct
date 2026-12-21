@@ -151,6 +151,8 @@
     "vkAcquireProfilingLockKHR": "OverrideAcquireProfilingLockKHR",
     "vkWaitForPresentKHR": "OverrideWaitForPresentKHR",
     "vkWaitForPresent2KHR": "OverrideWaitForPresent2KHR",
+    "vkSignalSemaphore": "OverrideSignalSemaphore",
+    "vkSignalSemaphoreKHR": "OverrideSignalSemaphore",
     "vkWaitSemaphores": "OverrideWaitSemaphores",
     "vkSetDebugUtilsObjectNameEXT": "OverrideSetDebugUtilsObjectNameEXT",
     "vkSetDebugUtilsObjectTagEXT": "OverrideSetDebugUtilsObjectTagEXT",

@@ -27,6 +27,7 @@
 #include "decode/preload_file_processor.h"
 #include "graphics/frame_loop_info.h"
 #include "util/feature_module_registry.h"
+#include "util/file_path.h"
 #include "util/input_file_store.h"
 #include "util/logging.h"
 #include "util/remote_channel.h"
@@ -35,10 +36,13 @@
 #include <android_native_app_glue.h>
 #endif
 
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
@@ -166,6 +170,30 @@ void RunPreProcessConsumer(const std::string& filename, std::vector<std::unique_
     }
 }
 
+static bool ValidateGraphPath(const std::string& filename, const std::string& graph)
+{
+    if (graph.empty())
+    {
+        return true;
+    }
+
+    // Compare file identities so relative paths, symlinks and hard links are covered.
+    std::error_code error;
+    const auto      path = util::filepath::PathFromUtf8(graph);
+    if (std::filesystem::exists(path, error) &&
+        std::filesystem::equivalent(util::filepath::PathFromUtf8(filename), path, error))
+    {
+        GFXRECON_WRITE_CONSOLE("--dot-graph must not overwrite the input capture");
+        return false;
+    }
+    if (error)
+    {
+        GFXRECON_WRITE_CONSOLE("Cannot check --dot-graph path '%s': %s", graph.c_str(), error.message().c_str());
+        return false;
+    }
+    return true;
+}
+
 bool RunReplay(std::unique_ptr<decode::FileProcessor>&                                          file_processor_out,
                std::vector<std::unique_ptr<ReplayFeatureBase>>&                                 features,
                util::ArgumentParser&                                                            arg_parser,
@@ -174,6 +202,17 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
                util::RemoteChannel*                                                             remote_channel)
 {
     const bool profile = arg_parser.IsOptionSet("--profile-cmdbuf");
+    const auto& graph   = arg_parser.GetArgumentValue("--dot-graph");
+    if (arg_parser.IsArgumentSet("--dot-graph") && (!profile || graph.empty()))
+    {
+        GFXRECON_WRITE_CONSOLE("--dot-graph requires a filename and --profile-cmdbuf");
+        return false;
+    }
+    if (!ValidateGraphPath(filename, graph))
+    {
+        return false;
+    }
+
     if (profile && arg_parser.IsArgumentSet(kDumpResourcesArgument))
     {
         GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --dump-resources");
@@ -241,6 +280,23 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
     else
     {
         file_processor_out = std::make_unique<decode::FileProcessor>();
+    }
+
+    // Keep the resolved paths even after a referenced file is popped from the
+    // input stack or evicted from the stream cache. Async reads may run ahead.
+    struct CaptureInputs
+    {
+        std::mutex            mutex;
+        std::set<std::string> paths;
+    };
+    std::shared_ptr<CaptureInputs> inputs;
+    if (!graph.empty())
+    {
+        inputs = std::make_shared<CaptureInputs>();
+        file_processor_out->SetInputFileCallback([inputs](const std::string& path) {
+            std::lock_guard lock(inputs->mutex);
+            inputs->paths.insert(path);
+        });
     }
 
     if (!file_processor_out->Initialize(filename))
@@ -394,6 +450,19 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
     else
     {
         GFXRECON_WRITE_CONSOLE("File did not contain any frames");
+    }
+
+    // Check every input again in case the destination changed during replay.
+    if (inputs)
+    {
+        std::lock_guard lock(inputs->mutex);
+        for (const auto& path : inputs->paths)
+        {
+            if (!ValidateGraphPath(path, graph))
+            {
+                return false;
+            }
+        }
     }
 
     for (auto& feature : features)

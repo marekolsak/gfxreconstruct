@@ -86,6 +86,13 @@ class BlockProcessor
     // On failure, error_state_ is set; call GetProcessError() to retrieve it.
     bool Initialize(const std::string& filename);
 
+    // Called on the reader thread for each successfully opened input, including
+    // files opened by ExecuteBlocksFromFile. Install before Initialize().
+    void SetInputFileCallback(std::function<void(const std::string&)> callback)
+    {
+        input_file_callback_ = std::move(callback);
+    }
+
     // Stores params and installs the block_skip functor.
     // skip_on_complete: optional callback fired after all pending_blocks_to_skip_ have been seen.
     void InitializeFrameProcessing(const file_processor::FrameProcessingParams& params,
@@ -182,6 +189,7 @@ class BlockProcessor
 
     // Stack of active input files; the top entry is the currently-read file.
     std::deque<ActiveFileContext> file_stack_;
+    std::function<void(const std::string&)> input_file_callback_;
 
     // LRU cache of open FileInputStreams, keyed by filename (for ExecuteBlocksFromFile reuse).
     struct InputStreamGetKey
