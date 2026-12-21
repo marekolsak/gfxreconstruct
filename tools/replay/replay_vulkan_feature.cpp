@@ -274,6 +274,7 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
     gfxrecon::decode::VulkanReplayOptions replay_options;
     GetReplayOptions(replay_options, arg_parser, filename);
     replay_options.profile_cmdbuf = arg_parser.IsOptionSet("--profile-cmdbuf");
+    replay_options.dot_graph      = arg_parser.GetArgumentValue("--dot-graph");
 
     if (arg_parser.IsOptionSet(kCaptureOption))
     {

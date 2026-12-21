@@ -781,6 +781,7 @@ Optional arguments:
                         Run compute queues on distinct graphics queues.
                         Requires --profile-cmdbuf.
   --profile-cmdbuf      Print primary command buffer GPU times in microseconds.
+  --dot-graph <file>    Write the last full frame as DOT. Requires --profile-cmdbuf.
   --sync                Synchronize after each queue submission with vkQueueWaitIdle.
   --remove-unsupported  Remove unsupported extensions and features from instance
                         and device creation parameters.
@@ -973,7 +974,8 @@ Optional arguments:
 ### Command buffer profiling
 
 ```sh
-gfxrecon-replay --profile-cmdbuf capture.gfxr
+gfxrecon-replay --profile-cmdbuf --dot-graph frame.dot capture.gfxr
+dot -Tsvg frame.dot -o frame.svg
 ```
 
 Replay writes a bottom-of-pipe timestamp at the beginning and end of each
@@ -1075,6 +1077,18 @@ rendering instances and around command-buffer-scoped performance queries.
 Profiling rejects a recording that crosses a rendering boundary when it is
 submitted. Discarding or re-recording it is allowed. A conflicting performance
 query stops profiling when the query begins.
+
+The `--dot-graph` output must be distinct from the main capture and all
+referenced files opened during replay, including aliases of those files.
+The graph shows each submitted recording in the last complete frame.
+Each shaded cluster groups the command buffers from one queue submit
+call, including all its batches. Its label matches the `sub_index` in
+`gfxrecon-convert` output. Dashed arrows show queue order within and between
+clusters. Solid arrows connect the last command buffer of a signaling batch
+to the first of a waiting batch, following binary and timeline semaphores
+through empty batches and sparse binds. Sparse binds add no implicit
+queue-order edges. Dependencies outside the frame and host synchronization
+are omitted.
 
 ### Frame Warm-Up
 

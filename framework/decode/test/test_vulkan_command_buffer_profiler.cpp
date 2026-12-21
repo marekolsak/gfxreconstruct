@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include <catch2/catch.hpp>
-#include "decode/vulkan_object_info.h"
+#include "decode/common_object_info_table.h"
 #include "decode/vulkan_command_buffer_profiler.h"
 #include "format/format_util.h"
 #include "generated/generated_vulkan_struct_decoders.h"
@@ -338,16 +338,17 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     };
 
     // Decode one captured handle without mapping it to a live Vulkan object.
-    Decoded_VkSubmitInfo submit{};
+    CommonObjectInfoTable objects;
+    Decoded_VkSubmitInfo  submit{};
     DecodeAllocator::Begin();
     DecodeId(submit.pCommandBuffers, cb.capture_id);
 
     record();
-    profiler.Submit(1, queue, submit);
-    CHECK_THROWS_AS(profiler.Submit(2, queue, submit), VulkanProfilingError);
+    profiler.Submit(1, queue, submit, objects);
+    CHECK_THROWS_AS(profiler.Submit(2, queue, submit, objects), VulkanProfilingError);
     record(); // Never submitted. Reading this pair would return VK_NOT_READY.
     record();
-    profiler.Submit(2, queue, submit);
+    profiler.Submit(2, queue, submit, objects);
 
     queue.capture_id   = 4;
     queue.remapped_compute = mode == Mode::Remapped || mode == Mode::Mixed;
@@ -356,7 +357,7 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     Decoded_VkSubmitInfo compute_submit{};
     DecodeId(compute_submit.pCommandBuffers, cb.capture_id);
     record();
-    profiler.Submit(2, queue, compute_submit);
+    profiler.Submit(2, queue, compute_submit, objects);
     DecodeAllocator::End();
     profiler.Collect(queue.parent, calls);
     // Each wrapped interval is 802 ticks at 2 ns per tick. Sum before rounding
@@ -515,7 +516,8 @@ TEST_CASE("Unsupported queue families fail only on profiled submission", "[vulka
 
     VulkanCommandBufferInfo cb{};
     cb.capture_id = 42;
-    Decoded_VkSubmitInfo submit{};
+    CommonObjectInfoTable objects;
+    Decoded_VkSubmitInfo  submit{};
     DecodeAllocator::Begin();
     DecodeId(submit.pCommandBuffers, cb.capture_id);
     for (uint32_t family : { 0u, 1u })
@@ -524,7 +526,7 @@ TEST_CASE("Unsupported queue families fail only on profiled submission", "[vulka
         profiler.Begin(queue.parent, family, cb, calls);
         profiler.End(cb, calls);
         CHECK(writes.empty());
-        CHECK_THROWS_AS(profiler.Submit(1, queue, submit), std::runtime_error);
+        CHECK_THROWS_AS(profiler.Submit(1, queue, submit, objects), std::runtime_error);
     }
     DecodeAllocator::End();
     profiler.Collect(queue.parent, calls);
@@ -615,19 +617,20 @@ TEST_CASE("Command buffer profiling respects rendering and query boundaries", "[
         VulkanQueueInfo queue{};
         queue.parent       = device;
         queue.family_index = 0;
-        Decoded_VkSubmitInfo submit{};
+        CommonObjectInfoTable objects;
+        Decoded_VkSubmitInfo  submit{};
         DecodeAllocator::Begin();
         DecodeId(submit.pCommandBuffers, cb.capture_id);
         SECTION("Submitting the unsupported recording fails")
         {
-            CHECK_THROWS_AS(profiler.Submit(1, queue, submit), std::runtime_error);
+            CHECK_THROWS_AS(profiler.Submit(1, queue, submit, objects), std::runtime_error);
         }
         SECTION("Re-recording the handle discards the unsupported recording")
         {
             cb.rendering_boundaries = {};
             profiler.Begin(device, 0, cb, calls);
             profiler.End(cb, calls);
-            CHECK_NOTHROW(profiler.Submit(1, queue, submit));
+            CHECK_NOTHROW(profiler.Submit(1, queue, submit, objects));
             profiler.Collect(device, calls);
             CHECK(writes == std::vector<uint32_t>{ 0, 2, 3 });
             CHECK(reads == std::vector<uint32_t>{ 2 });
@@ -651,6 +654,85 @@ TEST_CASE("Command buffer profiling respects rendering and query boundaries", "[
         CHECK_NOTHROW(profiler.CheckQuery(cb, true));
     }
     profiler.Discard(device, calls);
+}
+
+TEST_CASE("Sparse binds bridge explicit semaphore dependencies only", "[vulkan_profiler]")
+{
+    auto                                table = MakeTable();
+    graphics::VulkanInjectedDeviceCalls calls(&table);
+    VulkanCommandBufferProfiler         profiler(true);
+    VulkanQueueInfo                     queue{};
+    queue.parent       = format::FromHandleId<VkDevice>(2);
+    queue.family_index = 0;
+    profiler.Register(queue.parent,
+                      1.0f,
+                      { { VK_QUEUE_GRAPHICS_BIT, 1, 32, {} } },
+                      VkDeviceCreateInfo{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO });
+    CommonObjectInfoTable objects;
+    VulkanSemaphoreInfo   timeline{};
+    timeline.handle      = format::FromHandleId<VkSemaphore>(12);
+    timeline.capture_id  = 12;
+    timeline.is_timeline = true;
+    objects.AddVkSemaphoreInfo(std::move(timeline));
+
+    for (format::HandleId id : { 10, 11 })
+    {
+        VulkanSemaphoreInfo binary{};
+        binary.capture_id = id;
+        binary.handle     = format::FromHandleId<VkSemaphore>(id);
+        objects.AddVkSemaphoreInfo(std::move(binary));
+    }
+    DecodeAllocator::Begin();
+    auto submit = [&](format::HandleId id, format::HandleId queue_id, Decoded_VkSubmitInfo& args) {
+        VulkanCommandBufferInfo cb{};
+        cb.capture_id = id;
+        profiler.Begin(queue.parent, 0, cb, calls);
+        profiler.End(cb, calls);
+        DecodeId(args.pCommandBuffers, id);
+        queue.capture_id = queue_id;
+        profiler.AdvanceSubmitIndex();
+        profiler.Submit(1, queue, args, objects);
+    };
+
+    Decoded_VkSubmitInfo source{}, independent{}, destination{};
+    // Two binary signals can have a shorter, ignored timeline value array.
+    const uint32_t attributes               = format::PointerAttributes::kHasData | format::PointerAttributes::kIsArray;
+    const format::SizeTEncodeType count     = 2;
+    const format::HandleId        signals[] = { 10, 11 };
+    uint8_t                       data[sizeof(attributes) + sizeof(count) + sizeof(signals)];
+    std::memcpy(data, &attributes, sizeof(attributes));
+    std::memcpy(data + sizeof(attributes), &count, sizeof(count));
+    std::memcpy(data + sizeof(attributes) + sizeof(count), signals, sizeof(signals));
+    source.pSignalSemaphores.Decode(data, sizeof(data));
+    REQUIRE(source.pSignalSemaphores.GetLength() == 2);
+    const uint64_t                value = 7;
+    VkTimelineSemaphoreSubmitInfo values{ VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+    values.signalSemaphoreValueCount = 1;
+    values.pSignalSemaphoreValues    = &value;
+    VkSubmitInfo info{ VK_STRUCTURE_TYPE_SUBMIT_INFO, &values };
+    source.decoded_value = &info;
+    submit(40, 3, source);
+    submit(41, 4, independent);
+
+    // The binary wait has no corresponding timeline value.
+    VkBindSparseInfo         bind{ VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, &values };
+    Decoded_VkBindSparseInfo sparse{};
+    sparse.decoded_value = &bind;
+    DecodeId(sparse.pWaitSemaphores, 11);
+    DecodeId(sparse.pSignalSemaphores, 12);
+    profiler.BindSparse(1, queue, sparse, objects);
+
+    destination.decoded_value = &info;
+    DecodeId(destination.pWaitSemaphores, 12);
+    values.waitSemaphoreValueCount = 1;
+    values.pWaitSemaphoreValues    = &value;
+    submit(42, 5, destination);
+    DecodeAllocator::End();
+    profiler.Collect(queue.parent, calls);
+    std::ostringstream graph;
+    profiler.WriteGraph(1, graph);
+    CHECK(graph.str().find("n0 -> n2;") != std::string::npos);
+    CHECK(graph.str().find("n1 -> n2") == std::string::npos);
 }
 } // namespace
 GFXRECON_END_NAMESPACE(decode)
