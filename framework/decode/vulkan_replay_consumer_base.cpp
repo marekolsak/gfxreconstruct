@@ -4141,30 +4141,119 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
         graphics::feature_util::FilterPNextFeatures(&modified_create_info, modified_extensions);
     }
 
-    // Transfer-only queues can write timestamps but cannot execute vkCmdResetQueryPool.
-    if (profiler_ && physical_device_info->parent_info.api_version >= VK_API_VERSION_1_2 &&
-        physical_device_info->replay_device_info->properties->apiVersion >= VK_API_VERSION_1_2)
+    if (!profiler_)
     {
-        auto&                     reset = create_state.host_reset;
-        VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &reset };
-        instance_table->GetPhysicalDeviceFeatures2(physical_device, &supported);
-        if (reset.hostQueryReset)
+        return;
+    }
+
+    const bool collect_counters = !options_.perf_counters.empty();
+    // Both performance queries and transfer-only timestamps need host query reset.
+    const auto& instance   = physical_device_info->parent_info;
+    const bool  core_reset = instance.api_version >= VK_API_VERSION_1_2 &&
+                            physical_device_info->replay_device_info->properties->apiVersion >= VK_API_VERSION_1_2;
+    constexpr auto reset_extension = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
+    if (!core_reset && !graphics::feature_util::IsSupportedExtension(available_extensions, reset_extension))
+    {
+        if (collect_counters)
         {
-            if (auto* core = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceVulkan12Features>(&modified_create_info))
-            {
-                core->hostQueryReset = VK_TRUE;
-            }
-            else if (auto* ext = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceHostQueryResetFeatures>(
-                         &modified_create_info))
-            {
-                ext->hostQueryReset = VK_TRUE;
-            }
-            else
-            {
-                reset.pNext                = const_cast<void*>(modified_create_info.pNext);
-                modified_create_info.pNext = &reset;
-            }
+            throw VulkanProfilingError(
+                "--add-perf-counter: host query reset requires Vulkan 1.2 or VK_EXT_host_query_reset");
         }
+        return;
+    }
+
+    auto get_features = instance_table->GetPhysicalDeviceFeatures2;
+    if (instance.api_version < VK_API_VERSION_1_1)
+    {
+        if (!instance.IsEnabledExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
+        {
+            if (collect_counters)
+            {
+                throw VulkanProfilingError("--add-perf-counter: cannot query device features");
+            }
+            return;
+        }
+        get_features = instance_table->GetPhysicalDeviceFeatures2KHR;
+    }
+
+    auto&                     reset = create_state.host_reset;
+    VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &reset };
+    get_features(physical_device, &supported);
+    if (!reset.hostQueryReset)
+    {
+        if (collect_counters)
+        {
+            throw VulkanProfilingError("--add-perf-counter: hostQueryReset is unsupported");
+        }
+        return;
+    }
+
+    auto add_extension = [&](const char* name) {
+        modified_extensions.push_back(name);
+        modified_create_info.enabledExtensionCount   = static_cast<uint32_t>(modified_extensions.size());
+        modified_create_info.ppEnabledExtensionNames = modified_extensions.data();
+    };
+    if (!core_reset && !graphics::feature_util::IsSupportedExtension(modified_extensions, reset_extension))
+    {
+        add_extension(reset_extension);
+    }
+    if (auto* core = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceVulkan12Features>(&modified_create_info))
+    {
+        core->hostQueryReset = VK_TRUE;
+    }
+    else if (auto* ext =
+                 graphics::vulkan_struct_get_pnext<VkPhysicalDeviceHostQueryResetFeatures>(&modified_create_info))
+    {
+        ext->hostQueryReset = VK_TRUE;
+    }
+    else
+    {
+        reset.pNext                = const_cast<void*>(modified_create_info.pNext);
+        modified_create_info.pNext = &reset;
+    }
+
+    if (!collect_counters)
+    {
+        return;
+    }
+
+    constexpr auto extension = VK_KHR_PERFORMANCE_QUERY_EXTENSION_NAME;
+    if (!graphics::feature_util::IsSupportedExtension(available_extensions, extension))
+    {
+        throw VulkanProfilingError("--add-perf-counter: VK_KHR_performance_query is unsupported");
+    }
+    // Leave the profiling lock and performance queries to captures that use them.
+    if (graphics::feature_util::IsSupportedExtension(modified_extensions, extension) ||
+        graphics::vulkan_struct_get_pnext<VkPhysicalDevicePerformanceQueryFeaturesKHR>(&modified_create_info))
+    {
+        throw VulkanProfilingError("--add-perf-counter: capture already requests performance queries");
+    }
+    auto& performance = create_state.performance;
+    supported.pNext   = &performance;
+    get_features(physical_device, &supported);
+    if (!performance.performanceCounterQueryPools || !supported.features.inheritedQueries)
+    {
+        throw VulkanProfilingError(
+            "--add-perf-counter: performanceCounterQueryPools or inheritedQueries is unsupported");
+    }
+    add_extension(extension);
+    performance.performanceCounterMultipleQueryPools = VK_FALSE;
+    performance.pNext                                = const_cast<void*>(modified_create_info.pNext);
+    modified_create_info.pNext                       = &performance;
+
+    // Secondary command buffers may execute while the injected query is active.
+    if (auto* features = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceFeatures2>(&modified_create_info))
+    {
+        features->features.inheritedQueries = VK_TRUE;
+    }
+    else
+    {
+        if (modified_create_info.pEnabledFeatures)
+        {
+            create_state.features = *modified_create_info.pEnabledFeatures;
+        }
+        create_state.features.inheritedQueries = VK_TRUE;
+        modified_create_info.pEnabledFeatures  = &create_state.features;
     }
 }
 
@@ -4267,6 +4356,15 @@ VkResult VulkanReplayConsumerBase::PostCreateDeviceUpdateState(VulkanPhysicalDev
                             replay_device_info->properties->limits.timestampPeriod,
                             phys_dev_queue_props,
                             create_state.modified_create_info);
+        if (!options_.perf_counters.empty())
+        {
+            profiler_->EnableCounters(replay_device,
+                                      physical_device,
+                                      *table,
+                                      create_state.modified_create_info,
+                                      options_.perf_counters,
+                                      GetInjectedDeviceCalls(replay_device));
+        }
     }
 
     for (uint32_t q = 0; q < create_state.modified_create_info.queueCreateInfoCount; ++q)

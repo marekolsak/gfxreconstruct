@@ -614,7 +614,8 @@ arguments:
 gfxrecon-replay         [-h | --help] [--version] [--cpu-mask <binary-mask>] [--gpu <index>]
                         [--pause-frame <N>] [--paused]
                         [--loop-frame <N>] [--loop-count <N>]
-                        [--profile-cmdbuf [--remap-compute-on-gfx]]
+                        [--profile-cmdbuf [--remap-compute-on-gfx]
+                         [--add-perf-counter <[category:]name>]...]
                         [--sync] [--screenshot-all]
                         [--screenshots <N1(-N2),...>] [--screenshot-format <format>]
                         [--screenshot-dir <dir>] [--screenshot-prefix <file-prefix>]
@@ -770,6 +771,8 @@ Optional arguments:
   --surface-index <N>   Restrict rendering to the Nth surface object created.
                         Used with captures that include multiple surfaces.  Default
                         is -1 (render to all surfaces).
+  --add-perf-counter <[category:]name>
+                        Add a column to --profile-cmdbuf. Repeat for more counters.
   --remap-compute-on-gfx
                         Run compute queues on distinct graphics queues.
                         Requires --profile-cmdbuf.
@@ -976,16 +979,42 @@ durations by frame and queue type, with a final row for the entire replay.
 Overlapping work counts toward each command buffer, so these sums can
 exceed elapsed time.
 
+By default, `--profile-cmdbuf` collects only timestamps and does not acquire
+the Vulkan profiling lock. Repeat `--add-perf-counter` to add columns after
+`Time_us` in command-line order. This example requests two RADV counters.
+
+```sh
+gfxrecon-replay --profile-cmdbuf --add-perf-counter wave_cycles --add-perf-counter waves capture.gfxr
+```
+
+Counter names ignore case, and underscores match spaces. Use `category:name`
+to distinguish counters with the same name. For example, `"Shaders:Wave Cycles"`
+selects the sum of cycles across shader waves. The column heading includes
+the unit for counters with a specific Vulkan unit. A dash means the queue
+family does not expose that counter.
+
+The frame summary repeats the counter columns after `All_us`. Each column
+sums finite readings across command buffers in the frame. The
+`Total` row sums the entire replay. Sums use unrounded values and show
+`-` when no finite readings are available. Percentages and rates are also
+summed, so they can exceed 100% or the device's peak rate.
+
+Replay rejects unknown, ambiguous or duplicate counters and combinations that
+need multiple passes. Counter collection requires `VK_KHR_performance_query`,
+host query reset, inherited queries and an available profiling lock. Captures
+that already request performance queries cannot use this option. Collecting
+counters may change GPU clocks and timing. Concurrent work can affect counts.
+
 Queue and command buffer IDs are capture handles. Queue types follow the replay
 queue family's capabilities in order of preference (graphics, compute, transfer).
 
 Re-record a command buffer before submitting it again. A second submission
 of the same recording aborts profiled replay. Timestamp support is required
 only for queue families used by profiled submissions. Transfer-only queues
-also require host query reset, which the profiler enables on Vulkan 1.2 or
-newer when supported. Profiling requires a single physical device per
-logical device. A failed queue submission or sparse bind during capture
-or replay invalidates the profile and stops replay.
+also require host query reset, which the profiler enables through Vulkan 1.2
+or `VK_EXT_host_query_reset` when supported. Profiling requires a single
+physical device per logical device. A failed queue submission or sparse
+bind during capture or replay invalidates the profile and stops replay.
 
 Profiling rejects `--sync` and `--idle-before-submit`. Waiting for the GPU
 to become idle between submissions can deadlock replay if a pending wait
@@ -1001,7 +1030,7 @@ zero creation flags and no queue creation `pNext` chains.
 On RADV with support for emulated graphics queues, for example,
 
 ```sh
-radv_emulate_gfx_queue_count=8 gfxrecon-replay --profile-cmdbuf --remap-compute-on-gfx capture.gfxr
+radv_emulate_gfx_queue_count=8 gfxrecon-replay --profile-cmdbuf --remap-compute-on-gfx --add-perf-counter wave_cycles capture.gfxr
 ```
 
 These logical queues share a graphics engine. The resulting timings

@@ -306,6 +306,10 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
         VkPhysicalDeviceHostQueryResetFeatures    host_reset{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES
         };
+        VkPhysicalDevicePerformanceQueryFeaturesKHR performance{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PERFORMANCE_QUERY_FEATURES_KHR
+        };
+        VkPhysicalDeviceFeatures                  features{};
         std::vector<VkDeviceQueueCreateInfo>      modified_queue_create_infos;
         std::vector<const char*>                  modified_extensions;
         std::vector<std::string>                  trim_extensions;

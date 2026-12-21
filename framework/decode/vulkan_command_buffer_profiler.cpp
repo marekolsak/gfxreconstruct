@@ -2,9 +2,12 @@
 #include "decode/vulkan_command_buffer_profiler.h"
 #include "decode/vulkan_object_info.h"
 #include "generated/generated_vulkan_struct_decoders.h"
+#include "graphics/vulkan_feature_util.h"
 #include "graphics/vulkan_struct_get_pnext.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <iomanip>
 #include <ostream>
 #include <sstream>
@@ -41,6 +44,299 @@ void VulkanCommandBufferProfiler::Register(VkDevice                             
     const auto* core = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceVulkan12Features>(&create);
     const auto* ext  = graphics::vulkan_struct_get_pnext<VkPhysicalDeviceHostQueryResetFeatures>(&create);
     state.host_reset = (core && core->hostQueryReset) || (ext && ext->hostQueryReset);
+    state.use_reset_ext = graphics::feature_util::IsSupportedExtension(
+        create.ppEnabledExtensionNames, create.enabledExtensionCount, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+}
+
+static VkQueryPoolPerformanceCreateInfoKHR CounterQueryInfo(uint32_t family, const std::vector<uint32_t>& indices)
+{
+    VkQueryPoolPerformanceCreateInfoKHR info{ VK_STRUCTURE_TYPE_QUERY_POOL_PERFORMANCE_CREATE_INFO_KHR };
+    info.queueFamilyIndex  = family;
+    info.counterIndexCount = static_cast<uint32_t>(indices.size());
+    info.pCounterIndices   = indices.data();
+    return info;
+}
+
+static std::string NormalizeCounter(std::string name)
+{
+    for (char& c : name)
+    {
+        c = c == '_' ? ' ' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return name;
+}
+
+static const char* UnitSuffix(VkPerformanceCounterUnitKHR unit)
+{
+    switch (unit)
+    {
+        case VK_PERFORMANCE_COUNTER_UNIT_PERCENTAGE_KHR:
+            return "_%";
+        case VK_PERFORMANCE_COUNTER_UNIT_NANOSECONDS_KHR:
+            return "_ns";
+        case VK_PERFORMANCE_COUNTER_UNIT_BYTES_KHR:
+            return "_B";
+        case VK_PERFORMANCE_COUNTER_UNIT_BYTES_PER_SECOND_KHR:
+            return "_B/s";
+        case VK_PERFORMANCE_COUNTER_UNIT_KELVIN_KHR:
+            return "_K";
+        case VK_PERFORMANCE_COUNTER_UNIT_WATTS_KHR:
+            return "_W";
+        case VK_PERFORMANCE_COUNTER_UNIT_VOLTS_KHR:
+            return "_V";
+        case VK_PERFORMANCE_COUNTER_UNIT_AMPS_KHR:
+            return "_A";
+        case VK_PERFORMANCE_COUNTER_UNIT_HERTZ_KHR:
+            return "_Hz";
+        case VK_PERFORMANCE_COUNTER_UNIT_CYCLES_KHR:
+            return "_cycles";
+        default:
+            return "";
+    }
+}
+
+namespace
+{
+// A single reading can already be UINT64_MAX. Split integer sums at 18
+// decimal digits to keep carries exact on platforms without 128-bit integers.
+struct CounterSum
+{
+    static constexpr int64_t base      = 1'000'000'000'000'000'000LL;
+    int64_t                  high      = 0;
+    int64_t                  low       = 0;
+    long double              floating  = 0;
+    bool                     has_float = false;
+    bool                     available = false;
+
+    template <typename T>
+    void AddInteger(T value)
+    {
+        high += static_cast<int64_t>(value / base);
+        low += static_cast<int64_t>(value % base);
+        high += low / base;
+        low %= base;
+    }
+
+    void Add(VkPerformanceCounterResultKHR value, VkPerformanceCounterStorageKHR storage)
+    {
+        switch (storage)
+        {
+            case VK_PERFORMANCE_COUNTER_STORAGE_INT32_KHR:
+                AddInteger(value.int32);
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_INT64_KHR:
+                AddInteger(value.int64);
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_UINT32_KHR:
+                AddInteger(value.uint32);
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_UINT64_KHR:
+                AddInteger(value.uint64);
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_FLOAT32_KHR:
+                floating += value.float32;
+                has_float = true;
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR:
+                floating += value.float64;
+                has_float = true;
+                break;
+            case VK_PERFORMANCE_COUNTER_STORAGE_MAX_ENUM_KHR:
+                return; // Unavailable on this queue.
+            default:
+                throw VulkanProfilingError("Unknown performance counter storage type");
+        }
+        available = true;
+    }
+
+    std::string Format(VkPerformanceCounterUnitKHR unit) const;
+};
+
+std::string CounterSum::Format(VkPerformanceCounterUnitKHR unit) const
+{
+    if (!available)
+    {
+        return "-";
+    }
+    if (!has_float)
+    {
+        // The two parts may have opposite signs after cancellation.
+        auto whole     = high;
+        auto remainder = low;
+        if (whole > 0 && remainder < 0)
+        {
+            --whole;
+            remainder += base;
+        }
+        else if (whole < 0 && remainder > 0)
+        {
+            ++whole;
+            remainder -= base;
+        }
+        if (!whole)
+        {
+            return std::to_string(remainder);
+        }
+        std::ostringstream integer;
+        integer << whole << std::setw(18) << std::setfill('0') << std::abs(remainder);
+        return integer.str();
+    }
+    const long double  number = floating + (static_cast<long double>(high) * base + low);
+    std::ostringstream out;
+    if (unit == VK_PERFORMANCE_COUNTER_UNIT_PERCENTAGE_KHR)
+    {
+        out << std::fixed << std::setprecision(2);
+    }
+    else if (std::trunc(number) == number)
+    {
+        // Drivers such as RADV return integer counts in floating-point storage.
+        out << std::fixed << std::setprecision(0);
+    }
+    else
+    {
+        out << std::setprecision(10);
+    }
+    out << number;
+    return out.str();
+}
+
+} // namespace
+
+static std::string CounterName(const VkPerformanceCounterDescriptionKHR& desc, bool qualified)
+{
+    return qualified ? std::string(desc.category) + ":" + desc.name : desc.name;
+}
+
+static uint32_t FindCounter(const std::string&                                     name,
+                            const std::vector<VkPerformanceCounterDescriptionKHR>& descriptions)
+{
+    const auto key       = NormalizeCounter(name);
+    const bool qualified = key.find(':') != std::string::npos;
+    uint32_t   match     = UINT32_MAX;
+    for (uint32_t i = 0; i < descriptions.size(); ++i)
+    {
+        if (!key.empty() && NormalizeCounter(CounterName(descriptions[i], qualified)) == key)
+        {
+            if (match != UINT32_MAX)
+            {
+                throw VulkanProfilingError("Ambiguous performance counter '" + name + "'. Specify category:name.");
+            }
+            match = i;
+        }
+    }
+    return match;
+}
+
+void VulkanCommandBufferProfiler::EnableCounters(VkDevice                                   device,
+                                                 VkPhysicalDevice                           physical_device,
+                                                 const graphics::VulkanInstanceTable&       table,
+                                                 const VkDeviceCreateInfo&                  create,
+                                                 const std::vector<std::string>&            names,
+                                                 const graphics::VulkanInjectedDeviceCalls& calls)
+{
+    if (names.empty())
+    {
+        return;
+    }
+
+    auto& state = devices_.at(device);
+    columns_.resize(names.size());
+    std::vector<bool>              found(names.size());
+    std::map<uint32_t, CounterSet> sets;
+    const auto enumerate = table.EnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR;
+    for (uint32_t q = 0; q < create.queueCreateInfoCount; ++q)
+    {
+        const uint32_t family = create.pQueueCreateInfos[q].queueFamilyIndex;
+        if (sets.contains(family) ||
+            !(state.families.at(family).queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+        {
+            continue;
+        }
+        uint32_t count = 0;
+        if (enumerate(physical_device, family, &count, nullptr, nullptr) != VK_SUCCESS)
+        {
+            throw VulkanProfilingError("Cannot enumerate performance counters for queue family " +
+                                       std::to_string(family));
+        }
+        if (!count)
+        {
+            continue;
+        }
+        std::vector<VkPerformanceCounterKHR>            counters(count, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_KHR });
+        std::vector<VkPerformanceCounterDescriptionKHR> descriptions(
+            count, { VK_STRUCTURE_TYPE_PERFORMANCE_COUNTER_DESCRIPTION_KHR });
+        if (enumerate(physical_device, family, &count, counters.data(), descriptions.data()) != VK_SUCCESS)
+        {
+            throw VulkanProfilingError("Cannot read performance counters for queue family " + std::to_string(family));
+        }
+
+        descriptions.resize(count);
+
+        // Indices, storage types and even the available subset can differ by family.
+        CounterSet set;
+        for (size_t col = 0; col < names.size(); ++col)
+        {
+            const auto&    name  = names[col];
+            const uint32_t index = FindCounter(name, descriptions);
+            if (index == UINT32_MAX)
+            {
+                continue;
+            }
+            if (std::find(set.indices.begin(), set.indices.end(), index) != set.indices.end())
+            {
+                throw VulkanProfilingError("Duplicate performance counter '" + name + "'");
+            }
+
+            const auto& counter = counters[index];
+            const auto& desc    = descriptions[index];
+            auto&       column  = columns_[col];
+            if (column.name.empty())
+            {
+                column.name = CounterName(desc, name.find(':') != std::string::npos);
+                std::erase(column.name, ' ');
+                column.category = NormalizeCounter(desc.category);
+                column.unit     = counter.unit;
+                column.name += UnitSuffix(column.unit);
+                column.width = std::max(column.width, static_cast<int>(column.name.size()));
+            }
+            else if (column.category != NormalizeCounter(desc.category) || column.unit != counter.unit)
+            {
+                throw VulkanProfilingError("Inconsistent category or unit for performance counter '" + name + "'");
+            }
+            found[col] = true;
+            set.indices.push_back(index);
+            set.results.push_back({ col, counter.storage });
+        }
+        if (!set.indices.empty())
+        {
+            const auto info   = CounterQueryInfo(family, set.indices);
+            uint32_t   passes = 0;
+            table.GetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR(physical_device, &info, &passes);
+            if (passes != 1)
+            {
+                throw VulkanProfilingError("Performance counters on queue family " + std::to_string(family) +
+                                           " require " + std::to_string(passes) +
+                                           " passes. Only one pass is supported.");
+            }
+            sets.emplace(family, std::move(set));
+        }
+    }
+    for (size_t col = 0; col < names.size(); ++col)
+    {
+        if (!found[col])
+        {
+            throw VulkanProfilingError("Unknown performance counter '" + names[col] + "' on requested queue families");
+        }
+    }
+
+    // Acquire before vkBeginCommandBuffer, after validating all requests.
+    VkAcquireProfilingLockInfoKHR lock{ VK_STRUCTURE_TYPE_ACQUIRE_PROFILING_LOCK_INFO_KHR };
+    const VkResult                result = calls.Open()->AcquireProfilingLockKHR(device, &lock);
+    if (result != VK_SUCCESS)
+    {
+        throw VulkanProfilingError("vkAcquireProfilingLockKHR failed (VkResult " + std::to_string(result) + ")");
+    }
+    state.counters = std::move(sets);
 }
 
 void VulkanCommandBufferProfiler::Begin(VkDevice                                   device,
@@ -71,6 +367,8 @@ void VulkanCommandBufferProfiler::Begin(VkDevice                                
     // Allocate pairs in pages. Never overwrite a previous recording's timestamps.
     constexpr uint32_t page_size = 4096;
     auto               vk        = calls.Open();
+    // The loader can expose the core entry point even for a Vulkan 1.1 instance.
+    const auto host_reset = state.use_reset_ext ? vk->ResetQueryPoolEXT : vk->ResetQueryPool;
     if (state.pools.empty() || state.next_query == page_size)
     {
         VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -91,18 +389,40 @@ void VulkanCommandBufferProfiler::Begin(VkDevice                                
     recording.first = first;
     recording.mask  = UINT64_MAX >> (64 - properties.timestampValidBits);
 
-    // vkCmdResetQueryPool is unavailable on transfer-only queues.
-    if (can_reset)
+    // Keep CmdBeginQuery first for command-buffer-scoped counters and
+    // keep timestamp resets outside the performance measurement.
+    auto counters = state.counters.find(family);
+    if (can_reset && counters == state.counters.end())
     {
         vk->CmdResetQueryPool(cb.handle, pool, first, 2);
     }
-    else if (vk->ResetQueryPool != graphics::noop::vkResetQueryPool)
-    {
-        vk->ResetQueryPool(device, pool, first, 2);
-    }
     else
     {
-        vk->ResetQueryPoolEXT(device, pool, first, 2);
+        host_reset(device, pool, first, 2);
+    }
+    if (counters != state.counters.end())
+    {
+        auto& set             = counters->second;
+        recording.perf_family = family;
+        if (set.pools.empty() || set.next_query == page_size)
+        {
+            const auto            perf = CounterQueryInfo(family, set.indices);
+            VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, &perf };
+            info.queryType  = VK_QUERY_TYPE_PERFORMANCE_QUERY_KHR;
+            info.queryCount = page_size;
+            VkQueryPool perf_pool;
+            if (vk->CreateQueryPool(device, &info, nullptr, &perf_pool) != VK_SUCCESS)
+            {
+                throw VulkanProfilingError("Failed to allocate performance queries");
+            }
+            // Vulkan forbids resetting a performance query in the command buffer that uses it.
+            host_reset(device, perf_pool, 0, page_size);
+            set.pools.push_back(perf_pool);
+            set.next_query = 0;
+        }
+        recording.perf_pool  = set.pools.back();
+        recording.perf_query = set.next_query++;
+        vk->CmdBeginQuery(cb.handle, recording.perf_pool, recording.perf_query, 0);
     }
     vk->CmdWriteTimestamp(cb.handle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, first);
 }
@@ -115,14 +435,22 @@ void VulkanCommandBufferProfiler::End(const VulkanCommandBufferInfo&            
     {
         return;
     }
+    auto vk = calls.Open();
     // No action commands are legal between a suspension and its matching resume.
     if (cb.rendering_boundaries.resumes || cb.rendering_boundaries.suspends)
     {
         // The application may discard this recording. AddRecording checks it on submission.
         r.unsupported = "dynamic rendering spans primary command buffers";
-        return;
     }
-    calls.Open()->CmdWriteTimestamp(cb.handle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, r.pool, r.first + 1);
+    else
+    {
+        vk->CmdWriteTimestamp(cb.handle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, r.pool, r.first + 1);
+    }
+    // Even a discarded recording must have no active query at vkEndCommandBuffer.
+    if (r.perf_pool)
+    {
+        vk->CmdEndQuery(cb.handle, r.perf_pool, r.perf_query);
+    }
 }
 
 bool VulkanCommandBufferProfiler::HasCommandBufferScope(
@@ -243,6 +571,7 @@ void VulkanCommandBufferProfiler::Collect(VkDevice device, const graphics::Vulka
     const auto& state = it->second;
     auto        vk    = calls.Open();
     // Device is idle. Unsubmitted recordings have no available results.
+    std::vector<VkPerformanceCounterResultKHR> results;
     for (size_t node : state.submitted)
     {
         auto&    r = recordings_[node];
@@ -255,6 +584,28 @@ void VulkanCommandBufferProfiler::Collect(VkDevice device, const graphics::Vulka
         }
         const uint64_t elapsed = (ticks[1] - ticks[0]) & r.mask;
         r.us                   = double(elapsed) * state.period / 1000.0;
+        if (r.perf_pool)
+        {
+            const auto& set = state.counters.at(r.perf_family);
+            results.resize(set.indices.size());
+            const size_t bytes = results.size() * sizeof(results[0]);
+            if (vk->GetQueryPoolResults(device, r.perf_pool, r.perf_query, 1, bytes, results.data(), bytes, 0) !=
+                VK_SUCCESS)
+            {
+                throw VulkanProfilingError("Failed to read performance counters for command buffer " +
+                                           std::to_string(r.id));
+            }
+            r.values.resize(columns_.size());
+            for (size_t i = 0; i < results.size(); ++i)
+            {
+                const auto [col, storage] = set.results[i];
+                auto&      column         = columns_[col];
+                CounterSum single;
+                single.Add(results[i], storage);
+                column.width  = std::max(column.width, static_cast<int>(single.Format(column.unit).size()));
+                r.values[col] = { results[i], storage };
+            }
+        }
     }
     Discard(device, calls);
 }
@@ -271,6 +622,17 @@ void VulkanCommandBufferProfiler::Discard(VkDevice device, const graphics::Vulka
     {
         vk->DestroyQueryPool(device, pool, nullptr);
     }
+    for (const auto& [family, set] : it->second.counters)
+    {
+        for (auto pool : set.pools)
+        {
+            vk->DestroyQueryPool(device, pool, nullptr);
+        }
+    }
+    if (!it->second.counters.empty())
+    {
+        vk->ReleaseProfilingLockKHR(device);
+    }
     devices_.erase(it);
 }
 
@@ -285,20 +647,25 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
 {
     struct Totals
     {
+        explicit Totals(size_t count) : counters(count) {}
+
         double graphics = 0.0;
         double compute  = 0.0;
         double transfer = 0.0;
+        std::vector<CounterSum> counters;
 
         double All() const { return graphics + compute + transfer; }
     };
 
+    auto                       columns = columns_;
+    Totals                     total(columns.size());
     std::map<uint64_t, Totals> frame_totals;
     Id                         max_queue = 0;
     Id                         max_cb    = 0;
     double                     max_us    = 0.0;
     for (const auto& batch : batches_)
     {
-        auto& totals     = frame_totals[batch.frame];
+        auto& totals     = frame_totals.try_emplace(batch.frame, columns.size()).first->second;
         max_queue        = std::max(max_queue, batch.queue);
         double& duration = batch.IsGraphics() ? totals.graphics : batch.IsCompute() ? totals.compute : totals.transfer;
         for (size_t node : batch.nodes)
@@ -307,16 +674,29 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
             max_cb        = std::max(max_cb, r.id);
             max_us        = std::max(max_us, r.us);
             duration += r.us;
+            for (size_t i = 0; i < r.values.size(); ++i)
+            {
+                const auto& reading = r.values[i];
+                // Undefined ratios (e.g. zero cache accesses) must not poison other readings.
+                if ((reading.storage == VK_PERFORMANCE_COUNTER_STORAGE_FLOAT32_KHR &&
+                     !std::isfinite(reading.value.float32)) ||
+                    (reading.storage == VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR &&
+                     !std::isfinite(reading.value.float64)))
+                {
+                    continue;
+                }
+                totals.counters[i].Add(reading.value, reading.storage);
+                total.counters[i].Add(reading.value, reading.storage);
+            }
         }
     }
 
     // A complete frame can contain a present without any queue submits.
     for (uint64_t frame = 1; frame <= last_full_frame; ++frame)
     {
-        frame_totals.try_emplace(frame);
+        frame_totals.try_emplace(frame, columns.size());
     }
 
-    Totals total;
     for (const auto& entry : frame_totals)
     {
         total.graphics += entry.second.graphics;
@@ -339,7 +719,15 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
     output << std::right << std::setw(frame_width) << "Frame"
            << "  " << std::setw(queue_width) << "Queue"
            << "  Type      " << std::setw(cb_width) << "CmdBuf"
-           << "  " << std::setw(duration_width) << "Time_us" << '\n';
+           << "  " << std::setw(duration_width) << "Time_us";
+    auto print_counter_header = [&]() {
+        for (const auto& column : columns)
+        {
+            output << "  " << std::setw(column.width) << column.name;
+        }
+        output << '\n';
+    };
+    print_counter_header();
     for (const auto& batch : batches_)
     {
         for (size_t node : batch.nodes)
@@ -347,11 +735,35 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
             const auto& r = recordings_[node];
             output << std::setw(frame_width) << batch.frame << "  " << std::setw(queue_width) << batch.queue << "  "
                    << std::left << std::setw(8) << batch.QueueType() << std::right << "  " << std::setw(cb_width)
-                   << r.id << "  " << std::setw(duration_width) << FormatMicroseconds(r.us) << '\n';
+                   << r.id << "  " << std::setw(duration_width) << FormatMicroseconds(r.us);
+            for (size_t i = 0; i < columns_.size(); ++i)
+            {
+                CounterSum single;
+                if (!r.values.empty())
+                {
+                    single.Add(r.values[i].value, r.values[i].storage);
+                }
+                output << "  " << std::setw(columns[i].width) << single.Format(columns[i].unit);
+            }
+            output << '\n';
         }
     }
 
-    // Each column's grand total is also its widest numeric value.
+    // A signed counter can have a frame sum wider than the grand total.
+    auto widen_totals = [&](const Totals& totals) {
+        for (size_t i = 0; i < totals.counters.size(); ++i)
+        {
+            const auto value = totals.counters[i].Format(columns[i].unit);
+            columns[i].width = std::max(columns[i].width, static_cast<int>(value.size()));
+        }
+    };
+    for (const auto& [frame, totals] : frame_totals)
+    {
+        widen_totals(totals);
+    }
+    widen_totals(total);
+
+    // Each timing column's grand total is its widest numeric value.
     const int  graphics_width = time_width(total.graphics, 11);
     const int  compute_width  = time_width(total.compute, 10);
     const int  transfer_width = time_width(total.transfer, 11);
@@ -363,7 +775,7 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
                                const std::string& all) {
         output << std::setw(frame_width) << label << "  " << std::setw(graphics_width) << graphics << "  "
                << std::setw(compute_width) << compute << "  " << std::setw(transfer_width) << transfer << "  "
-               << std::setw(all_width) << all << '\n';
+               << std::setw(all_width) << all;
     };
     const auto print_totals = [&](const auto& label, const Totals& totals) {
         print_row(label,
@@ -371,10 +783,17 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
                   FormatMicroseconds(totals.compute),
                   FormatMicroseconds(totals.transfer),
                   FormatMicroseconds(totals.All()));
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto& column = columns[i];
+            output << "  " << std::setw(column.width) << totals.counters[i].Format(column.unit);
+        }
+        output << '\n';
     };
 
     output << '\n';
     print_row("Frame", "Graphics_us", "Compute_us", "Transfer_us", "All_us");
+    print_counter_header();
     for (const auto& [frame, times] : frame_totals)
     {
         print_totals(frame, times);
