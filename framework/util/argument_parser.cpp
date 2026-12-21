@@ -217,9 +217,8 @@ ArgumentParser::ArgumentParser(const std::map<std::string, std::string>& setting
                     continue;
                 }
 
-                arguments_present_[cur_argument.second] = true;
-                argument_values_[cur_argument.second]   = value;
-                matched                                 = true;
+                argument_values_[cur_argument.second].push_back(value);
+                matched = true;
                 break;
             }
         }
@@ -297,7 +296,6 @@ void ArgumentParser::BuildIndices(const std::string& options, const std::string&
             argument_index++;
         }
     }
-    arguments_present_.resize(argument_index);
     argument_values_.resize(argument_index);
 }
 
@@ -363,8 +361,7 @@ void ArgumentParser::Init(std::vector<std::string> command_line_args,
                                     argument_value.pop_back();
                                 }
                             }
-                            arguments_present_[cur_argument.second] = true;
-                            argument_values_[cur_argument.second]   = argument_value;
+                            argument_values_[cur_argument.second].push_back(argument_value);
                         }
 
                         is_argument = true;
@@ -402,36 +399,30 @@ bool ArgumentParser::IsOptionSet(const std::string& option) const
 
 bool ArgumentParser::IsArgumentSet(const std::string& argument) const
 {
-    auto ret_iterator = arguments_indices_.find(argument);
+    return !GetArgumentValues(argument).empty();
+}
 
-    if (ret_iterator != arguments_indices_.end())
-    {
-        return arguments_present_[ret_iterator->second];
-    }
-
-    return false;
+const std::vector<std::string>& ArgumentParser::GetArgumentValues(const std::string& argument) const
+{
+    static const std::vector<std::string> empty;
+    auto                                  it = arguments_indices_.find(argument);
+    return it == arguments_indices_.end() ? empty : argument_values_[it->second];
 }
 
 const std::string& ArgumentParser::GetArgumentValue(const std::string& argument) const
 {
-    static const std::string empty_string;
-    auto                     ret_iterator = arguments_indices_.find(argument);
-
-    if (ret_iterator != arguments_indices_.end())
-    {
-        return argument_values_[ret_iterator->second];
-    }
-
-    return empty_string;
+    static const std::string empty;
+    const auto&              values = GetArgumentValues(argument);
+    return values.empty() ? empty : values.back();
 }
 
 void ArgumentParser::SetArgumentValue(const std::string& argument, const std::string& value)
 {
     auto ret_iterator = arguments_indices_.find(argument);
 
-    if ((ret_iterator != arguments_indices_.end()) && arguments_present_[ret_iterator->second])
+    if ((ret_iterator != arguments_indices_.end()) && !argument_values_[ret_iterator->second].empty())
     {
-        argument_values_[ret_iterator->second] = value;
+        argument_values_[ret_iterator->second].back() = value;
     }
 }
 

@@ -5,7 +5,10 @@
 #include "format/format_util.h"
 #include "generated/generated_vulkan_struct_decoders.h"
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -16,11 +19,90 @@ namespace
 std::vector<uint32_t> writes;
 std::vector<uint32_t> reads;
 
+VKAPI_ATTR VkResult VKAPI_CALL EnumerateCounters(VkPhysicalDevice,
+                                                 uint32_t                            family,
+                                                 uint32_t*                           count,
+                                                 VkPerformanceCounterKHR*            counters,
+                                                 VkPerformanceCounterDescriptionKHR* descriptions)
+{
+    struct Counter
+    {
+        const char*                    category;
+        const char*                    name;
+        VkPerformanceCounterStorageKHR storage;
+        VkPerformanceCounterUnitKHR    unit = VK_PERFORMANCE_COUNTER_UNIT_GENERIC_KHR;
+    };
+    static const Counter available[] = {
+        { "Shaders", "Wave Cycles", VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR },
+        { "Shaders", "Waves", VK_PERFORMANCE_COUNTER_STORAGE_UINT64_KHR },
+        { "Shaders",
+          "GPU Busy",
+          VK_PERFORMANCE_COUNTER_STORAGE_FLOAT32_KHR,
+          VK_PERFORMANCE_COUNTER_UNIT_PERCENTAGE_KHR },
+        { "Memory", "Reads", VK_PERFORMANCE_COUNTER_STORAGE_UINT32_KHR, VK_PERFORMANCE_COUNTER_UNIT_BYTES_KHR },
+        { "A", "Delta", VK_PERFORMANCE_COUNTER_STORAGE_INT32_KHR },
+        { "B", "Delta", VK_PERFORMANCE_COUNTER_STORAGE_INT64_KHR }
+    };
+    // Compute only exposes Waves, at index zero.
+    *count = family == 1 ? 1 : std::size(available);
+    for (uint32_t i = 0; i < *count; ++i)
+    {
+        const auto& counter = available[family == 1 ? 1 : i];
+        if (counters)
+        {
+            counters[i].scope =
+                i == 1 ? VK_PERFORMANCE_COUNTER_SCOPE_COMMAND_BUFFER_KHR : VK_PERFORMANCE_COUNTER_SCOPE_COMMAND_KHR;
+            counters[i].storage = counter.storage;
+            counters[i].unit    = counter.unit;
+        }
+        if (descriptions)
+        {
+            std::memcpy(descriptions[i].category, counter.category, std::strlen(counter.category) + 1);
+            std::memcpy(descriptions[i].name, counter.name, std::strlen(counter.name) + 1);
+        }
+    }
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL QueryPasses(VkPhysicalDevice,
+                                       const VkQueryPoolPerformanceCreateInfoKHR* info,
+                                       uint32_t*                                  passes)
+{
+    *passes = info->queueFamilyIndex == 2 && info->counterIndexCount > 1 ? 2 : 1;
+}
+
+graphics::VulkanInstanceTable MakeInstanceTable()
+{
+    graphics::VulkanInstanceTable table{};
+    table.EnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR = EnumerateCounters;
+    table.GetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR         = QueryPasses;
+    return table;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL CreatePool(VkDevice,
                                           const VkQueryPoolCreateInfo* info,
                                           const VkAllocationCallbacks*,
                                           VkQueryPool* pool)
 {
+    if (info->queryType == VK_QUERY_TYPE_PERFORMANCE_QUERY_KHR)
+    {
+        const auto* perf = static_cast<const VkQueryPoolPerformanceCreateInfoKHR*>(info->pNext);
+        REQUIRE(perf);
+        if (perf->counterIndexCount == 6)
+        {
+            CHECK(perf->queueFamilyIndex == 0);
+            CHECK(std::vector<uint32_t>(perf->pCounterIndices, perf->pCounterIndices + 6) ==
+                  std::vector<uint32_t>{ 1, 0, 2, 3, 4, 5 });
+            *pool = format::FromHandleId<VkQueryPool>(3);
+        }
+        else
+        {
+            CHECK(perf->counterIndexCount == 1);
+            CHECK(perf->pCounterIndices[0] == 0);
+            *pool = format::FromHandleId<VkQueryPool>(perf->queueFamilyIndex == 1 ? 4 : 2);
+        }
+        return VK_SUCCESS;
+    }
     CHECK(info->queryType == VK_QUERY_TYPE_TIMESTAMP);
     *pool = format::FromHandleId<VkQueryPool>(1);
     return VK_SUCCESS;
@@ -40,14 +122,44 @@ VKAPI_ATTR void VKAPI_CALL Timestamp(VkCommandBuffer, VkPipelineStageFlagBits st
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL Results(VkDevice,
-                                       VkQueryPool,
-                                       uint32_t first,
-                                       uint32_t count,
-                                       size_t,
+                                       VkQueryPool        pool,
+                                       uint32_t           first,
+                                       uint32_t           count,
+                                       size_t             bytes,
                                        void*              data,
                                        VkDeviceSize       stride,
                                        VkQueryResultFlags flags)
 {
+    if (pool != format::FromHandleId<VkQueryPool>(1))
+    {
+        CHECK(count == 1);
+        CHECK(flags == 0);
+        CHECK(stride == bytes);
+        auto* values = static_cast<VkPerformanceCounterResultKHR*>(data);
+        if (pool == format::FromHandleId<VkQueryPool>(3))
+        {
+            REQUIRE(bytes == 6 * sizeof(*values));
+            values[0].uint64  = UINT64_MAX;
+            values[1].float64 = first == 0 ? 5000000000.0 : std::numeric_limits<double>::quiet_NaN();
+            values[2].float32 = 12.754f;
+            values[3].uint32  = 123;
+            values[4].int32   = -12;
+            values[5].int64   = -5000000000LL;
+        }
+        else
+        {
+            REQUIRE(bytes == sizeof(*values));
+            if (pool == format::FromHandleId<VkQueryPool>(4))
+            {
+                values[0].uint64 = 42;
+            }
+            else
+            {
+                values[0].float64 = 5000000000.0 + first;
+            }
+        }
+        return VK_SUCCESS;
+    }
     CHECK(count == 2);
     CHECK(stride == sizeof(uint64_t));
     CHECK(flags == VK_QUERY_RESULT_64_BIT);
@@ -83,6 +195,44 @@ void DecodeId(HandlePointerDecoder<T>& decoder, format::HandleId id)
     decoder.Decode(data, sizeof(data));
 }
 
+bool locked = false;
+
+VKAPI_ATTR VkResult VKAPI_CALL Acquire(VkDevice, const VkAcquireProfilingLockInfoKHR*)
+{
+    locked = true;
+    return VK_SUCCESS;
+}
+
+VKAPI_ATTR void VKAPI_CALL Release(VkDevice)
+{
+    CHECK(locked);
+    locked = false;
+}
+
+VKAPI_ATTR void VKAPI_CALL ResetCounters(VkDevice, VkQueryPool pool, uint32_t first, uint32_t count)
+{
+    CHECK(locked);
+    if (pool == format::FromHandleId<VkQueryPool>(1))
+    {
+        ResetPair(VK_NULL_HANDLE, pool, first, count);
+        return;
+    }
+    CHECK(first == 0);
+    CHECK(count >= 3);
+}
+
+VKAPI_ATTR void VKAPI_CALL BeginCounters(VkCommandBuffer, VkQueryPool pool, uint32_t index, VkQueryControlFlags)
+{
+    CHECK(locked);
+    CHECK(index == (pool == format::FromHandleId<VkQueryPool>(4) ? 0 : writes.size() / 2));
+}
+
+VKAPI_ATTR void VKAPI_CALL EndCounters(VkCommandBuffer, VkQueryPool pool, uint32_t index)
+{
+    CHECK(locked);
+    CHECK(index * 2 + 2 == (pool == format::FromHandleId<VkQueryPool>(4) ? 2 : writes.size()));
+}
+
 TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profiler]")
 {
     auto                                table = MakeTable();
@@ -92,14 +242,63 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     queue.parent       = format::FromHandleId<VkDevice>(2);
     queue.capture_id   = 3;
     queue.family_index = 0;
+    enum class Mode
+    {
+        Timestamps,
+        WaveCyclesExt,
+        WaveCyclesCore,
+        Multiple,
+        Remapped
+    };
+    const auto mode =
+        GENERATE(Mode::Timestamps, Mode::WaveCyclesExt, Mode::WaveCyclesCore, Mode::Multiple, Mode::Remapped);
+    const bool                             waves     = mode != Mode::Timestamps;
+    const char*                            extension = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
+    VkDeviceCreateInfo                     create{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    VkPhysicalDeviceHostQueryResetFeatures reset{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES };
+    if (waves)
+    {
+        reset.hostQueryReset = VK_TRUE;
+        create.pNext         = &reset;
+    }
+    if (mode == Mode::WaveCyclesExt)
+    {
+        create.enabledExtensionCount   = 1;
+        create.ppEnabledExtensionNames = &extension;
+    }
+    VkDeviceQueueCreateInfo queues[2]{};
+    queues[1].queueFamilyIndex  = 1;
+    create.queueCreateInfoCount = 2;
+    create.pQueueCreateInfos    = queues;
     profiler.Register(
         queue.parent,
         2.0f,
         { { VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT, 1, 32, {} }, { VK_QUEUE_COMPUTE_BIT, 1, 32, {} } },
-        VkDeviceCreateInfo{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO });
+        create);
     VulkanCommandBufferInfo cb{};
     cb.capture_id = 42;
-    auto record   = [&]() {
+    if (waves)
+    {
+        table.AcquireProfilingLockKHR = Acquire;
+        table.ReleaseProfilingLockKHR = Release;
+        if (mode == Mode::WaveCyclesExt)
+        {
+            table.ResetQueryPoolEXT = ResetCounters;
+        }
+        else
+        {
+            table.ResetQueryPool = ResetCounters;
+        }
+        table.CmdBeginQuery = BeginCounters;
+        table.CmdEndQuery   = EndCounters;
+        std::vector<std::string> names{ "wave_cycles" };
+        if (mode == Mode::Multiple)
+        {
+            names = { "wAVes", "Wave Cycles", "GPU_Busy", "Reads", "a:delta", "B:Delta" };
+        }
+        profiler.EnableCounters(queue.parent, VK_NULL_HANDLE, MakeInstanceTable(), create, names, calls);
+    }
+    auto record = [&]() {
         profiler.Begin(queue.parent, queue.family_index, cb, calls);
         profiler.End(cb, calls);
     };
@@ -117,7 +316,8 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     profiler.Submit(2, queue, submit);
 
     queue.capture_id   = 4;
-    queue.family_index = 1;
+    queue.remapped_compute = mode == Mode::Remapped;
+    queue.family_index     = queue.remapped_compute ? 0 : 1;
     cb.capture_id      = 43;
     Decoded_VkSubmitInfo compute_submit{};
     DecodeId(compute_submit.pCommandBuffers, cb.capture_id);
@@ -128,17 +328,87 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     // Each wrapped interval is 802 ticks at 2 ns per tick. Sum before rounding
     // so the two 1.604 us recordings in frame 2 give 3.21 us.
     std::ostringstream output;
-    profiler.Report(2, output);
-    CHECK(output.str() == R"(Frame  Queue  Type      CmdBuf  Time_us
+    profiler.Report(mode == Mode::Multiple ? 3 : 2, output);
+    CHECK_FALSE(locked);
+    if (mode == Mode::Multiple || mode == Mode::Remapped)
+    {
+        std::istringstream lines(output.str());
+        std::string        line;
+        auto               fields = [&]() {
+            REQUIRE(std::getline(lines, line));
+            std::istringstream row(line);
+            return std::vector<std::string>(std::istream_iterator<std::string>(row), {});
+        };
+        if (mode == Mode::Remapped)
+        {
+            CHECK(fields().back() == "WaveCycles");
+            CHECK(fields().back() == "5000000000");
+            CHECK(fields().back() == "5000000002");
+            CHECK(fields() == std::vector<std::string>{ "2", "4", "compute", "43", "1.60", "5000000003" });
+            CHECK(fields().empty());
+            CHECK(fields().back() == "WaveCycles");
+            CHECK(fields().back() == "5000000000");
+            CHECK(fields().back() == "10000000005");
+            CHECK(fields().back() == "15000000005");
+        }
+        else
+        {
+            const std::vector<std::string> header{ "Frame",      "Queue",     "Type",    "CmdBuf",  "Time_us", "Waves",
+                                                   "WaveCycles", "GPUBusy_%", "Reads_B", "A:Delta", "B:Delta" };
+            const std::vector<std::string> graphics{ "1",          "3",          "graphics",
+                                                     "42",         "1.60",       "18446744073709551615",
+                                                     "5000000000", "12.75",      "123",
+                                                     "-12",        "-5000000000" };
+            CHECK(fields() == header);
+            CHECK(fields() == graphics);
+            CHECK(fields().at(3) == "42");
+            CHECK(fields() ==
+                  std::vector<std::string>{ "2", "4", "compute", "43", "1.60", "42", "-", "-", "-", "-", "-" });
+            CHECK(fields().empty());
+            const auto summary = fields();
+            REQUIRE(summary.size() == header.size());
+            CHECK(std::equal(summary.begin() + 5, summary.end(), header.begin() + 5));
+            CHECK(fields().at(5) == "18446744073709551615");
+            // UINT64_MAX + 42 must not wrap. Ignore missing counters on compute.
+            const auto frame = fields();
+            CHECK(frame.at(5) == "18446744073709551657");
+            CHECK(frame.at(6) == "-"); // Only an undefined reading and an unsupported queue.
+            CHECK(fields() ==
+                  std::vector<std::string>{ "3", "0.00", "0.00", "0.00", "0.00", "-", "-", "-", "-", "-", "-" });
+            // Sum raw measurements, including percentages, before formatting.
+            const std::vector<std::string> total{ "Total",      "3.21",        "1.60",
+                                                  "0.00",       "4.81",        "36893488147419103272",
+                                                  "5000000000", "25.51",       "246",
+                                                  "-24",        "-10000000000" };
+            CHECK(fields() == total);
+        }
+    }
+    else
+    {
+        const std::string rows    = waves ? R"(Frame  Queue  Type      CmdBuf  Time_us  WaveCycles
+    1      3  graphics      42     1.60  5000000000
+    2      3  graphics      42     1.60  5000000002
+    2      4  compute       43     1.60           -
+)"
+                                          : R"(Frame  Queue  Type      CmdBuf  Time_us
     1      3  graphics      42     1.60
     2      3  graphics      42     1.60
     2      4  compute       43     1.60
-
+)";
+        const std::string summary = waves ? R"(
+Frame  Graphics_us  Compute_us  Transfer_us  All_us   WaveCycles
+    1         1.60        0.00         0.00    1.60   5000000000
+    2         1.60        1.60         0.00    3.21   5000000002
+Total         3.21        1.60         0.00    4.81  10000000002
+)"
+                                          : R"(
 Frame  Graphics_us  Compute_us  Transfer_us  All_us
     1         1.60        0.00         0.00    1.60
     2         1.60        1.60         0.00    3.21
 Total         3.21        1.60         0.00    4.81
-)");
+)";
+        CHECK(output.str() == rows + summary);
+    }
     CHECK(writes == std::vector<uint32_t>{ 0, 1, 2, 3, 4, 5, 6, 7 });
     CHECK(reads == std::vector<uint32_t>{ 0, 4, 6 });
 }
@@ -200,16 +470,45 @@ TEST_CASE("Unsupported queue families fail only on profiled submission", "[vulka
     CHECK(reads.empty());
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL EnumerateCounters(
-    VkPhysicalDevice, uint32_t, uint32_t* count, VkPerformanceCounterKHR* counters, VkPerformanceCounterDescriptionKHR*)
+TEST_CASE("Counter selection errors are reported before acquiring the profiling lock", "[vulkan_profiler]")
 {
-    *count = 2;
-    if (counters)
+    auto table                    = MakeTable();
+    table.AcquireProfilingLockKHR = Acquire;
+    graphics::VulkanInjectedDeviceCalls calls(&table);
+    VulkanCommandBufferProfiler         profiler;
+    const auto                          device = format::FromHandleId<VkDevice>(2);
+    VkDeviceQueueCreateInfo             queue{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+    queue.queueFamilyIndex = 2;
+    VkDeviceCreateInfo create{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+    create.queueCreateInfoCount = 1;
+    create.pQueueCreateInfos    = &queue;
+    std::vector<VkQueueFamilyProperties> families(3);
+    families[2].queueFlags = VK_QUEUE_GRAPHICS_BIT;
+    profiler.Register(device, 1.0f, families, create);
+    auto enable = [&](const std::vector<std::string>& names) {
+        profiler.EnableCounters(device, VK_NULL_HANDLE, MakeInstanceTable(), create, names, calls);
+    };
+    SECTION("Unknown")
     {
-        counters[0].scope = VK_PERFORMANCE_COUNTER_SCOPE_COMMAND_KHR;
-        counters[1].scope = VK_PERFORMANCE_COUNTER_SCOPE_COMMAND_BUFFER_KHR;
+        CHECK_THROWS_AS(enable({ "NoSuchCounter" }), VulkanProfilingError);
     }
-    return VK_SUCCESS;
+    SECTION("Ambiguous")
+    {
+        CHECK_THROWS_AS(enable({ "Delta" }), VulkanProfilingError);
+    }
+    SECTION("Duplicate")
+    {
+        CHECK_THROWS_AS(enable({ "Waves", "Shaders:Waves" }), VulkanProfilingError);
+    }
+    SECTION("Multiple passes")
+    {
+        CHECK_THROWS_AS(enable({ "Waves", "Wave Cycles" }), VulkanProfilingError);
+    }
+    SECTION("No counters")
+    {
+        CHECK_NOTHROW(enable({}));
+    }
+    CHECK_FALSE(locked);
 }
 
 TEST_CASE("Command buffer profiling respects rendering and query boundaries", "[vulkan_profiler]")

@@ -7,6 +7,7 @@
 #include <iosfwd>
 #include <map>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
@@ -33,6 +34,12 @@ class VulkanCommandBufferProfiler
                   float                                       period,
                   const std::vector<VkQueueFamilyProperties>& families,
                   const VkDeviceCreateInfo&                   create);
+    void EnableCounters(VkDevice                                   device,
+                        VkPhysicalDevice                           physical_device,
+                        const graphics::VulkanInstanceTable&       table,
+                        const VkDeviceCreateInfo&                  create,
+                        const std::vector<std::string>&            names,
+                        const graphics::VulkanInjectedDeviceCalls& calls);
     void Begin(VkDevice                                   device,
                uint32_t                                   family,
                const VulkanCommandBufferInfo&             cb,
@@ -53,14 +60,41 @@ class VulkanCommandBufferProfiler
 
   private:
     using Id = format::HandleId;
+    struct CounterColumn
+    {
+        std::string                 name;
+        std::string                 category;
+        VkPerformanceCounterUnitKHR unit{};
+        int                         width = 0;
+    };
+    struct CounterSet
+    {
+        // The driver returns one value per index, in the same order.
+        std::vector<uint32_t> indices;
+        struct Result
+        {
+            size_t                         column;
+            VkPerformanceCounterStorageKHR storage;
+        };
+        std::vector<Result>      results;
+        std::vector<VkQueryPool> pools;
+        uint32_t                 next_query = 0;
+    };
     struct Device
     {
         float                                period;
         std::vector<VkQueueFamilyProperties> families;
         bool                                 host_reset;
+        bool                                 use_reset_ext = false;
         std::vector<VkQueryPool>             pools;
         uint32_t                             next_query = 0;
         std::vector<size_t>                  submitted;
+        std::map<uint32_t, CounterSet>       counters;
+    };
+    struct CounterReading
+    {
+        VkPerformanceCounterResultKHR  value{};
+        VkPerformanceCounterStorageKHR storage = VK_PERFORMANCE_COUNTER_STORAGE_MAX_ENUM_KHR;
     };
     struct Recording
     {
@@ -72,6 +106,10 @@ class VulkanCommandBufferProfiler
         const char* unsupported = nullptr;
         bool        submitted   = false;
         double      us          = 0.0;
+        VkQueryPool              perf_pool   = VK_NULL_HANDLE;
+        uint32_t                 perf_query  = 0;
+        uint32_t                 perf_family = 0;
+        std::vector<CounterReading> values;
     };
     struct Batch
     {
@@ -90,6 +128,8 @@ class VulkanCommandBufferProfiler
     std::map<VkDevice, Device> devices_;
     // Node IDs are recording indices. A handle can be re-recorded before results are read.
     std::map<Id, size_t>   current_;
+    // Keep the measurements and column metadata after device destruction.
+    std::vector<CounterColumn> columns_;
     std::vector<Recording> recordings_;
     std::vector<Batch>     batches_;
 };

@@ -62,8 +62,11 @@ class ArgumentParser
     bool                            IsArgumentSet(const std::string& argument) const;
     const std::string&              GetArgumentValue(const std::string& argument) const;
 
-    // Overwrites the value of an argument already present on the command line. Does nothing for an unknown or unset
-    // argument, so it cannot introduce a value the user did not ask for.
+    // All occurrences, including aliases, in command-line order.
+    const std::vector<std::string>& GetArgumentValues(const std::string& argument) const;
+
+    // Overwrites the last value of an argument already present on the command line. Does nothing for an unknown or
+    // unset argument, so it cannot introduce a value the user did not ask for.
     void SetArgumentValue(const std::string& argument, const std::string& value);
 
     size_t                          GetPositionalArgumentsCount() const { return positional_arguments_present_.size(); }
@@ -86,8 +89,7 @@ class ArgumentParser
     std::unordered_map<std::string, uint32_t> options_indices_;
     std::vector<bool>                         options_present_;
     std::unordered_map<std::string, uint32_t> arguments_indices_;
-    std::vector<bool>                         arguments_present_;
-    std::vector<std::string>                  argument_values_;
+    std::vector<std::vector<std::string>>     argument_values_;
     std::vector<std::string>                  positional_arguments_present_;
 };
 
