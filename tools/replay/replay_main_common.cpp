@@ -189,6 +189,20 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
         GFXRECON_WRITE_CONSOLE("--add-perf-counter requires --profile-cmdbuf");
         return false;
     }
+    for (const auto& ratio : arg_parser.GetArgumentValues("--add-perf-counter-ratio"))
+    {
+        if (!profile)
+        {
+            GFXRECON_WRITE_CONSOLE("--add-perf-counter-ratio requires --profile-cmdbuf");
+            return false;
+        }
+        const auto slash = ratio.find('/');
+        if (slash == std::string::npos || slash == 0 || slash + 1 == ratio.size() || slash != ratio.rfind('/'))
+        {
+            GFXRECON_WRITE_CONSOLE("--add-perf-counter-ratio requires two counter names separated by '/'");
+            return false;
+        }
+    }
     if (!profile && arg_parser.IsOptionSet("--remap-compute-on-gfx"))
     {
         GFXRECON_WRITE_CONSOLE("--remap-compute-on-gfx requires --profile-cmdbuf");

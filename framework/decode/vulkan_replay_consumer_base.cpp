@@ -4157,7 +4157,7 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
         if (collect_counters)
         {
             throw VulkanProfilingError(
-                "--add-perf-counter: host query reset requires Vulkan 1.2 or VK_EXT_host_query_reset");
+                "Performance counters: host query reset requires Vulkan 1.2 or VK_EXT_host_query_reset");
         }
         return;
     }
@@ -4169,7 +4169,7 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
         {
             if (collect_counters)
             {
-                throw VulkanProfilingError("--add-perf-counter: cannot query device features");
+                throw VulkanProfilingError("Performance counters: cannot query device features");
             }
             return;
         }
@@ -4183,7 +4183,7 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
     {
         if (collect_counters)
         {
-            throw VulkanProfilingError("--add-perf-counter: hostQueryReset is unsupported");
+            throw VulkanProfilingError("Performance counters: hostQueryReset is unsupported");
         }
         return;
     }
@@ -4220,13 +4220,13 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
     constexpr auto extension = VK_KHR_PERFORMANCE_QUERY_EXTENSION_NAME;
     if (!graphics::feature_util::IsSupportedExtension(available_extensions, extension))
     {
-        throw VulkanProfilingError("--add-perf-counter: VK_KHR_performance_query is unsupported");
+        throw VulkanProfilingError("Performance counters: VK_KHR_performance_query is unsupported");
     }
     // Leave the profiling lock and performance queries to captures that use them.
     if (graphics::feature_util::IsSupportedExtension(modified_extensions, extension) ||
         graphics::vulkan_struct_get_pnext<VkPhysicalDevicePerformanceQueryFeaturesKHR>(&modified_create_info))
     {
-        throw VulkanProfilingError("--add-perf-counter: capture already requests performance queries");
+        throw VulkanProfilingError("Performance counters: capture already requests performance queries");
     }
     auto& performance = create_state.performance;
     supported.pNext   = &performance;
@@ -4234,7 +4234,7 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
     if (!performance.performanceCounterQueryPools || !supported.features.inheritedQueries)
     {
         throw VulkanProfilingError(
-            "--add-perf-counter: performanceCounterQueryPools or inheritedQueries is unsupported");
+            "Performance counters: performanceCounterQueryPools or inheritedQueries is unsupported");
     }
     add_extension(extension);
     performance.performanceCounterMultipleQueryPools = VK_FALSE;

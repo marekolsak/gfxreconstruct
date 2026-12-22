@@ -43,6 +43,12 @@ GFXRECON_BEGIN_NAMESPACE(decode)
 
 typedef std::function<VulkanResourceAllocator*()> CreateResourceAllocator;
 
+struct VulkanPerfCounterRequest
+{
+    std::string numerator;
+    std::string denominator; // Empty for a raw counter.
+};
+
 enum class SkipGetFenceStatus
 {
     NoSkip,
@@ -155,7 +161,7 @@ struct VulkanReplayOptions : public ReplayOptions
     // Milliseconds to wait before first queue submit.
     uint32_t wait_before_first_submit{ 0 };
 
-    std::vector<std::string> perf_counters;
+    std::vector<VulkanPerfCounterRequest> perf_counters;
 
     /// Assign a separate graphics queue to each compute-only queue for profiling.
     bool remap_compute_on_gfx{ false };
