@@ -15,3 +15,22 @@ TEST_CASE("Repeated arguments preserve command line order and the last-value API
     parser.SetArgumentValue("--counter", "Busy");
     CHECK(parser.GetArgumentValues("-c") == std::vector<std::string>{ "Wave Cycles", "Busy" });
 }
+
+TEST_CASE("Interleaved options accept inline and separate values", "[argument_parser]")
+{
+    const char*                    args[] = { "tool",
+                                              "--add-perf-counter-ratio=wave_cycles/waves",
+                                              "--add-perf-counter",
+                                              "Waves",
+                                              "--add-perf-counter-ratio",
+                                              "A:Delta/B:Delta",
+                                              "capture.gfxr" };
+    gfxrecon::util::ArgumentParser parser(7, args, "", "--add-perf-counter-ratio,--add-perf-counter");
+    CHECK_FALSE(parser.IsInvalid());
+    std::vector<std::string> options;
+    parser.ForEachArgument([&](const auto& name, const auto& value) { options.push_back(name + "=" + value); });
+    CHECK(options == std::vector<std::string>{ "--add-perf-counter-ratio=wave_cycles/waves",
+                                               "--add-perf-counter=Waves",
+                                               "--add-perf-counter-ratio=A:Delta/B:Delta" });
+    CHECK(parser.GetPositionalArguments() == std::vector<std::string>{ "capture.gfxr" });
+}

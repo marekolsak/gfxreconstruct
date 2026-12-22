@@ -14,6 +14,7 @@ GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
 
 struct VulkanQueueInfo;
+struct VulkanPerfCounterRequest;
 struct VulkanCommandBufferInfo;
 struct Decoded_VkSubmitInfo;
 struct Decoded_VkSubmitInfo2;
@@ -34,12 +35,12 @@ class VulkanCommandBufferProfiler
                   float                                       period,
                   const std::vector<VkQueueFamilyProperties>& families,
                   const VkDeviceCreateInfo&                   create);
-    void EnableCounters(VkDevice                                   device,
-                        VkPhysicalDevice                           physical_device,
-                        const graphics::VulkanInstanceTable&       table,
-                        const VkDeviceCreateInfo&                  create,
-                        const std::vector<std::string>&            names,
-                        const graphics::VulkanInjectedDeviceCalls& calls);
+    void EnableCounters(VkDevice                                     device,
+                        VkPhysicalDevice                             physical_device,
+                        const graphics::VulkanInstanceTable&         table,
+                        const VkDeviceCreateInfo&                    create,
+                        const std::vector<VulkanPerfCounterRequest>& options,
+                        const graphics::VulkanInjectedDeviceCalls&   calls);
     void Begin(VkDevice                                   device,
                uint32_t                                   family,
                const VulkanCommandBufferInfo&             cb,
@@ -60,20 +61,30 @@ class VulkanCommandBufferProfiler
 
   private:
     using Id = format::HandleId;
-    struct CounterColumn
+    struct CounterDescriptor
     {
         std::string                 name;
         std::string                 category;
         VkPerformanceCounterUnitKHR unit{};
-        int                         width = 0;
+    };
+    struct CounterColumn
+    {
+        CounterDescriptor numerator;
+        CounterDescriptor denominator;
+        std::string       name;
+        int               width = 0;
+
+        bool IsRatio() const { return !denominator.name.empty(); }
     };
     struct CounterSet
     {
-        // The driver returns one value per index, in the same order.
+        // Each hardware index is queried once, even when several columns use it.
         std::vector<uint32_t> indices;
         struct Result
         {
             size_t                         column;
+            size_t                         index;
+            bool                           denominator;
             VkPerformanceCounterStorageKHR storage;
         };
         std::vector<Result>      results;
@@ -95,6 +106,12 @@ class VulkanCommandBufferProfiler
     {
         VkPerformanceCounterResultKHR  value{};
         VkPerformanceCounterStorageKHR storage = VK_PERFORMANCE_COUNTER_STORAGE_MAX_ENUM_KHR;
+        bool                           IsFinite() const;
+    };
+    struct ColumnReading
+    {
+        CounterReading numerator;
+        CounterReading denominator;
     };
     struct Recording
     {
@@ -109,7 +126,7 @@ class VulkanCommandBufferProfiler
         VkQueryPool              perf_pool   = VK_NULL_HANDLE;
         uint32_t                 perf_query  = 0;
         uint32_t                 perf_family = 0;
-        std::vector<CounterReading> values;
+        std::vector<ColumnReading> values;
     };
     struct Batch
     {

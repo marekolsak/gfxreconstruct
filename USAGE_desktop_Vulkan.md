@@ -615,7 +615,8 @@ gfxrecon-replay         [-h | --help] [--version] [--cpu-mask <binary-mask>] [--
                         [--pause-frame <N>] [--paused]
                         [--loop-frame <N>] [--loop-count <N>]
                         [--profile-cmdbuf [--remap-compute-on-gfx]
-                         [--add-perf-counter <[category:]name>]...]
+                         [--add-perf-counter <[category:]name>]...
+                         [--add-perf-counter-ratio=<name1>/<name2>[:header]]...]
                         [--sync] [--screenshot-all]
                         [--screenshots <N1(-N2),...>] [--screenshot-format <format>]
                         [--screenshot-dir <dir>] [--screenshot-prefix <file-prefix>]
@@ -773,6 +774,9 @@ Optional arguments:
                         is -1 (render to all surfaces).
   --add-perf-counter <[category:]name>
                         Add a column to --profile-cmdbuf. Repeat for more counters.
+  --add-perf-counter-ratio=<name1>/<name2>[:header]
+                        Add a percentage column for 100 * name1 / name2.
+                        Requires --profile-cmdbuf. Repeat for more ratios.
   --remap-compute-on-gfx
                         Run compute queues on distinct graphics queues.
                         Requires --profile-cmdbuf.
@@ -993,14 +997,39 @@ selects the sum of cycles across shader waves. The column heading includes
 the unit for counters with a specific Vulkan unit. A dash means the queue
 family does not expose that counter.
 
-The frame summary repeats the counter columns after `All_us`. Each column
-sums finite readings across command buffers in the frame. The
+The frame summary repeats the counter columns after `All_us`. Each raw counter
+column sums finite readings across command buffers in the frame. The
 `Total` row sums the entire replay. Sums use unrounded values and show
 `-` when no finite readings are available. Percentages and rates are also
 summed, so they can exceed 100% or the device's peak rate.
 
-Replay rejects unknown, ambiguous or duplicate counters and combinations that
-need multiple passes. Counter collection requires `VK_KHR_performance_query`,
+Use `--add-perf-counter-ratio` to display a percentage in a single column.
+For example, the following command prints `Waves/WaveCycles` with values
+such as `12.50%`. Both names follow the same rules as `--add-perf-counter`,
+including category qualifiers and unit suffixes in the heading.
+
+```sh
+gfxrecon-replay --profile-cmdbuf --add-perf-counter-ratio=waves/wave_cycles capture.gfxr
+```
+
+Append `:header` to override the ratio heading in the command buffer,
+frame and total output. Custom headers cannot contain whitespace.
+For example, this prints a column named `WaitIFetch`.
+
+```sh
+gfxrecon-replay --profile-cmdbuf --add-perf-counter-ratio=wait_ifetch_cycles/wave_cycles:WaitIFetch capture.gfxr
+```
+
+A matching `category:name` denominator takes precedence over `name:header`.
+Use `category:name:header` to give a qualified denominator a custom heading.
+
+Mix and repeat both options to choose the column order. Shared counters
+are queried once. Frame and replay percentages use the ratio of the sums
+over command buffers with two finite readings. A missing pair or a zero
+denominator displays as `-`.
+
+Replay rejects unknown or ambiguous counters, duplicate raw counters,
+and combinations that need multiple passes. Counter collection requires `VK_KHR_performance_query`,
 host query reset, inherited queries and an available profiling lock. Captures
 that already request performance queries cannot use this option. Collecting
 counters may change GPU clocks and timing. Concurrent work can affect counts.

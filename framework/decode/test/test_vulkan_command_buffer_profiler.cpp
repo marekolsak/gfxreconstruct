@@ -4,6 +4,7 @@
 #include "decode/vulkan_command_buffer_profiler.h"
 #include "format/format_util.h"
 #include "generated/generated_vulkan_struct_decoders.h"
+#include "decode/vulkan_replay_options.h"
 
 #include <algorithm>
 #include <cstring>
@@ -95,6 +96,12 @@ VKAPI_ATTR VkResult VKAPI_CALL CreatePool(VkDevice,
                   std::vector<uint32_t>{ 1, 0, 2, 3, 4, 5 });
             *pool = format::FromHandleId<VkQueryPool>(3);
         }
+        else if (perf->counterIndexCount == 2)
+        {
+            CHECK(perf->pCounterIndices[0] == 0);
+            CHECK(perf->pCounterIndices[1] == 1);
+            *pool = format::FromHandleId<VkQueryPool>(5);
+        }
         else
         {
             CHECK(perf->counterIndexCount == 1);
@@ -145,6 +152,15 @@ VKAPI_ATTR VkResult VKAPI_CALL Results(VkDevice,
             values[3].uint32  = 123;
             values[4].int32   = -12;
             values[5].int64   = -5000000000LL;
+        }
+        else if (pool == format::FromHandleId<VkQueryPool>(5))
+        {
+            REQUIRE(bytes == 2 * sizeof(*values));
+            const double   cycles[] = { 1, 0, 0, 3 };
+            const uint64_t waves[]  = { 3, 0, 7, 5 };
+            REQUIRE(first < std::size(cycles));
+            values[0].float64 = cycles[first];
+            values[1].uint64  = waves[first];
         }
         else
         {
@@ -248,10 +264,18 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
         WaveCyclesExt,
         WaveCyclesCore,
         Multiple,
+        Ratio,
+        Mixed,
         Remapped
     };
-    const auto mode =
-        GENERATE(Mode::Timestamps, Mode::WaveCyclesExt, Mode::WaveCyclesCore, Mode::Multiple, Mode::Remapped);
+    const auto                             mode      = GENERATE(Mode::Timestamps,
+                               Mode::WaveCyclesExt,
+                               Mode::WaveCyclesCore,
+                               Mode::Multiple,
+                               Mode::Remapped,
+                               Mode::Ratio,
+                               Mode::Mixed);
+    const bool custom = (mode == Mode::Ratio || mode == Mode::Mixed) && GENERATE(false, true);
     const bool                             waves     = mode != Mode::Timestamps;
     const char*                            extension = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
     VkDeviceCreateInfo                     create{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
@@ -291,10 +315,20 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
         }
         table.CmdBeginQuery = BeginCounters;
         table.CmdEndQuery   = EndCounters;
-        std::vector<std::string> names{ "wave_cycles" };
+        std::vector<VulkanPerfCounterRequest> names{ { "wave_cycles", {} } };
         if (mode == Mode::Multiple)
         {
-            names = { "wAVes", "Wave Cycles", "GPU_Busy", "Reads", "a:delta", "B:Delta" };
+            names = { { "wAVes", {} }, { "Wave Cycles", {} }, { "GPU_Busy", {} },
+                      { "Reads", {} }, { "a:delta", {} },     { "B:Delta", {} } };
+        }
+        else if (mode == Mode::Ratio || mode == Mode::Mixed)
+        {
+            names = { { "wave_cycles", custom ? "wAVes:WaitIFetch" : "wAVes" } };
+            if (mode == Mode::Mixed)
+            {
+                names.push_back({ "Waves", {} });
+                names.push_back({ "Shaders:Waves", custom ? "Shaders:Wave Cycles:Inverse" : "Shaders:Wave Cycles" });
+            }
         }
         profiler.EnableCounters(queue.parent, VK_NULL_HANDLE, MakeInstanceTable(), create, names, calls);
     }
@@ -316,7 +350,7 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     profiler.Submit(2, queue, submit);
 
     queue.capture_id   = 4;
-    queue.remapped_compute = mode == Mode::Remapped;
+    queue.remapped_compute = mode == Mode::Remapped || mode == Mode::Mixed;
     queue.family_index     = queue.remapped_compute ? 0 : 1;
     cb.capture_id      = 43;
     Decoded_VkSubmitInfo compute_submit{};
@@ -330,7 +364,7 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
     std::ostringstream output;
     profiler.Report(mode == Mode::Multiple ? 3 : 2, output);
     CHECK_FALSE(locked);
-    if (mode == Mode::Multiple || mode == Mode::Remapped)
+    if (mode == Mode::Multiple || mode == Mode::Remapped || mode == Mode::Ratio || mode == Mode::Mixed)
     {
         std::istringstream lines(output.str());
         std::string        line;
@@ -339,7 +373,34 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
             std::istringstream row(line);
             return std::vector<std::string>(std::istream_iterator<std::string>(row), {});
         };
-        if (mode == Mode::Remapped)
+        if (mode == Mode::Ratio || mode == Mode::Mixed)
+        {
+            const bool mixed = mode == Mode::Mixed;
+            auto       check = [&](std::string ratio, std::string raw, std::string inverse) {
+                auto row = fields();
+                REQUIRE(row.size() == (mixed ? 8 : 6));
+                CHECK(row[5] == ratio);
+                if (mixed)
+                {
+                    CHECK(row[6] == raw);
+                    CHECK(row[7] == inverse);
+                }
+            };
+            check(custom ? "WaitIFetch" : "WaveCycles/Waves",
+                  "Waves",
+                  custom ? "Inverse" : "Shaders:Waves/Shaders:WaveCycles");
+            check("33.33%", "3", "300.00%");
+            check("0.00%", "7", "-");
+            check(mixed ? "60.00%" : "-", "5", "166.67%");
+            CHECK(fields().empty());
+            check(custom ? "WaitIFetch" : "WaveCycles/Waves",
+                  "Waves",
+                  custom ? "Inverse" : "Shaders:Waves/Shaders:WaveCycles");
+            check("33.33%", "3", "300.00%");
+            check(mixed ? "25.00%" : "0.00%", "12", "400.00%");
+            check(mixed ? "26.67%" : "10.00%", "15", "375.00%");
+        }
+        else if (mode == Mode::Remapped)
         {
             CHECK(fields().back() == "WaveCycles");
             CHECK(fields().back() == "5000000000");
@@ -485,24 +546,36 @@ TEST_CASE("Counter selection errors are reported before acquiring the profiling 
     std::vector<VkQueueFamilyProperties> families(3);
     families[2].queueFlags = VK_QUEUE_GRAPHICS_BIT;
     profiler.Register(device, 1.0f, families, create);
-    auto enable = [&](const std::vector<std::string>& names) {
+    auto enable = [&](const std::vector<VulkanPerfCounterRequest>& names) {
         profiler.EnableCounters(device, VK_NULL_HANDLE, MakeInstanceTable(), create, names, calls);
     };
     SECTION("Unknown")
     {
-        CHECK_THROWS_AS(enable({ "NoSuchCounter" }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", "NoSuchCounter" } }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "NoSuchCounter", {} } }), VulkanProfilingError);
+    }
+    SECTION("Whitespace in a custom ratio header")
+    {
+        const char* error = "--add-perf-counter-ratio header must not contain whitespace";
+        CHECK_THROWS_WITH(enable({ { "Waves", "Wave Cycles:Wait IFetch" } }), error);
+        CHECK_THROWS_WITH(enable({ { "Waves", "Shaders:Wave Cycles:Wait\tIFetch" } }), error);
+    }
+    SECTION("Empty ratio header or denominator")
+    {
+        CHECK_THROWS_AS(enable({ { "Waves", "Waves:" } }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", ":Header" } }), VulkanProfilingError);
     }
     SECTION("Ambiguous")
     {
-        CHECK_THROWS_AS(enable({ "Delta" }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Delta", {} } }), VulkanProfilingError);
     }
     SECTION("Duplicate")
     {
-        CHECK_THROWS_AS(enable({ "Waves", "Shaders:Waves" }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", {} }, { "Shaders:Waves", {} } }), VulkanProfilingError);
     }
     SECTION("Multiple passes")
     {
-        CHECK_THROWS_AS(enable({ "Waves", "Wave Cycles" }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", {} }, { "Wave Cycles", {} } }), VulkanProfilingError);
     }
     SECTION("No counters")
     {

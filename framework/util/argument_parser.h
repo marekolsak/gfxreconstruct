@@ -29,6 +29,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
@@ -65,6 +66,16 @@ class ArgumentParser
     // All occurrences, including aliases, in command-line order.
     const std::vector<std::string>& GetArgumentValues(const std::string& argument) const;
 
+    // Visit interleaved arguments in input order, preserving the spelling used.
+    template <typename Visitor>
+    void ForEachArgument(Visitor visit) const
+    {
+        for (const auto& [name, index] : argument_order_)
+        {
+            visit(name, GetArgumentValues(name)[index]);
+        }
+    }
+
     // Overwrites the last value of an argument already present on the command line. Does nothing for an unknown or
     // unset argument, so it cannot introduce a value the user did not ask for.
     void SetArgumentValue(const std::string& argument, const std::string& value);
@@ -90,6 +101,7 @@ class ArgumentParser
     std::vector<bool>                         options_present_;
     std::unordered_map<std::string, uint32_t> arguments_indices_;
     std::vector<std::vector<std::string>>     argument_values_;
+    std::vector<std::pair<std::string, size_t>> argument_order_;
     std::vector<std::string>                  positional_arguments_present_;
 };
 

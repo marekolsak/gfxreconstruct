@@ -2,6 +2,7 @@
 #include "decode/vulkan_command_buffer_profiler.h"
 #include "decode/vulkan_object_info.h"
 #include "generated/generated_vulkan_struct_decoders.h"
+#include "decode/vulkan_replay_options.h"
 #include "graphics/vulkan_feature_util.h"
 #include "graphics/vulkan_struct_get_pnext.h"
 
@@ -149,6 +150,7 @@ struct CounterSum
         available = true;
     }
 
+    long double Value() const { return floating + (static_cast<long double>(high) * base + low); }
     std::string Format(VkPerformanceCounterUnitKHR unit) const;
 };
 
@@ -181,7 +183,7 @@ std::string CounterSum::Format(VkPerformanceCounterUnitKHR unit) const
         integer << whole << std::setw(18) << std::setfill('0') << std::abs(remainder);
         return integer.str();
     }
-    const long double  number = floating + (static_cast<long double>(high) * base + low);
+    const long double  number = Value();
     std::ostringstream out;
     if (unit == VK_PERFORMANCE_COUNTER_UNIT_PERCENTAGE_KHR)
     {
@@ -199,6 +201,42 @@ std::string CounterSum::Format(VkPerformanceCounterUnitKHR unit) const
     out << number;
     return out.str();
 }
+
+struct ColumnSum
+{
+    CounterSum numerator;
+    CounterSum denominator;
+
+    void Add(const auto& reading, bool ratio)
+    {
+        numerator.Add(reading.numerator.value, reading.numerator.storage);
+        if (ratio)
+        {
+            denominator.Add(reading.denominator.value, reading.denominator.storage);
+        }
+    }
+
+    std::string Format(const auto& column) const
+    {
+        if (!column.IsRatio())
+        {
+            return numerator.Format(column.numerator.unit);
+        }
+        const long double divisor = denominator.Value();
+        if (!numerator.available || !denominator.available || !std::isfinite(divisor) || divisor == 0)
+        {
+            return "-";
+        }
+        const long double percent = 100.0L * numerator.Value() / divisor;
+        if (!std::isfinite(percent))
+        {
+            return "-";
+        }
+        std::ostringstream out;
+        out << std::fixed << std::setprecision(2) << percent << '%';
+        return out.str();
+    }
+};
 
 } // namespace
 
@@ -227,27 +265,30 @@ static uint32_t FindCounter(const std::string&                                  
     return match;
 }
 
-void VulkanCommandBufferProfiler::EnableCounters(VkDevice                                   device,
-                                                 VkPhysicalDevice                           physical_device,
-                                                 const graphics::VulkanInstanceTable&       table,
-                                                 const VkDeviceCreateInfo&                  create,
-                                                 const std::vector<std::string>&            names,
-                                                 const graphics::VulkanInjectedDeviceCalls& calls)
+void VulkanCommandBufferProfiler::EnableCounters(VkDevice                                     device,
+                                                 VkPhysicalDevice                             physical_device,
+                                                 const graphics::VulkanInstanceTable&         table,
+                                                 const VkDeviceCreateInfo&                    create,
+                                                 const std::vector<VulkanPerfCounterRequest>& options,
+                                                 const graphics::VulkanInjectedDeviceCalls&   calls)
 {
-    if (names.empty())
+    if (options.empty())
     {
         return;
     }
 
     auto& state = devices_.at(device);
-    columns_.resize(names.size());
-    std::vector<bool>              found(names.size());
-    std::map<uint32_t, CounterSet> sets;
+    struct FamilyCounters
+    {
+        std::vector<VkPerformanceCounterKHR>            counters;
+        std::vector<VkPerformanceCounterDescriptionKHR> descriptions;
+    };
+    std::map<uint32_t, FamilyCounters> families;
     const auto enumerate = table.EnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR;
     for (uint32_t q = 0; q < create.queueCreateInfoCount; ++q)
     {
         const uint32_t family = create.pQueueCreateInfos[q].queueFamilyIndex;
-        if (sets.contains(family) ||
+        if (families.contains(family) ||
             !(state.families.at(family).queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
         {
             continue;
@@ -271,41 +312,117 @@ void VulkanCommandBufferProfiler::EnableCounters(VkDevice                       
         }
 
         descriptions.resize(count);
+        families.emplace(family, FamilyCounters{ std::move(counters), std::move(descriptions) });
+    }
 
-        // Indices, storage types and even the available subset can differ by family.
-        CounterSet set;
-        for (size_t col = 0; col < names.size(); ++col)
+    // Resolve the suffix once for all queues. A qualified denominator
+    // (category:name) takes precedence over a custom header (name:header).
+    auto                     requests = options;
+    std::vector<std::string> headers(requests.size());
+    for (size_t col = 0; col < requests.size(); ++col)
+    {
+        auto&      denominator = requests[col].denominator;
+        const auto colon       = denominator.rfind(':');
+        if (colon == std::string::npos)
         {
-            const auto&    name  = names[col];
-            const uint32_t index = FindCounter(name, descriptions);
-            if (index == UINT32_MAX)
+            continue;
+        }
+        const bool qualified = std::any_of(families.begin(), families.end(), [&](const auto& family) {
+            return FindCounter(denominator, family.second.descriptions) != UINT32_MAX;
+        });
+        if (!qualified)
+        {
+            if (colon == 0 || colon + 1 == denominator.size())
             {
-                continue;
+                throw VulkanProfilingError("--add-perf-counter-ratio requires a nonempty denominator and header");
             }
-            if (std::find(set.indices.begin(), set.indices.end(), index) != set.indices.end())
+            headers[col] = denominator.substr(colon + 1);
+            if (headers[col].find_first_of(" \t\n\r\f\v") != std::string::npos)
             {
-                throw VulkanProfilingError("Duplicate performance counter '" + name + "'");
+                throw VulkanProfilingError("--add-perf-counter-ratio header must not contain whitespace");
             }
+            denominator.resize(colon);
+        }
+    }
 
+    columns_.resize(requests.size());
+    std::vector<bool>              found(requests.size());
+    std::map<uint32_t, CounterSet> sets;
+    for (const auto& [family, available] : families)
+    {
+        const auto&           counters     = available.counters;
+        const auto&           descriptions = available.descriptions;
+        CounterSet set;
+        std::vector<uint32_t> raw_indices;
+        auto                  bind = [&](size_t col, uint32_t index, bool denominator) {
+            const auto& request = requests[col];
+            const auto& name    = denominator ? request.denominator : request.numerator;
             const auto& counter = counters[index];
             const auto& desc    = descriptions[index];
             auto&       column  = columns_[col];
-            if (column.name.empty())
+            auto&       operand = denominator ? column.denominator : column.numerator;
+            if (operand.name.empty())
             {
-                column.name = CounterName(desc, name.find(':') != std::string::npos);
-                std::erase(column.name, ' ');
-                column.category = NormalizeCounter(desc.category);
-                column.unit     = counter.unit;
-                column.name += UnitSuffix(column.unit);
-                column.width = std::max(column.width, static_cast<int>(column.name.size()));
+                operand.name = CounterName(desc, name.find(':') != std::string::npos);
+                std::erase(operand.name, ' ');
+                operand.category = NormalizeCounter(desc.category);
+                operand.unit     = counter.unit;
+                operand.name += UnitSuffix(operand.unit);
             }
-            else if (column.category != NormalizeCounter(desc.category) || column.unit != counter.unit)
+            else if (operand.category != NormalizeCounter(desc.category) || operand.unit != counter.unit)
             {
                 throw VulkanProfilingError("Inconsistent category or unit for performance counter '" + name + "'");
             }
+
+            const auto   it   = std::find(set.indices.begin(), set.indices.end(), index);
+            const size_t slot = it - set.indices.begin();
+            if (it == set.indices.end())
+            {
+                set.indices.push_back(index);
+            }
+            set.results.push_back({ col, slot, denominator, counter.storage });
+        };
+
+        for (size_t col = 0; col < requests.size(); ++col)
+        {
+            const auto&    request   = requests[col];
+            const uint32_t numerator = FindCounter(request.numerator, descriptions);
+            if (numerator == UINT32_MAX)
+            {
+                continue;
+            }
+            if (request.denominator.empty())
+            {
+                if (std::find(raw_indices.begin(), raw_indices.end(), numerator) != raw_indices.end())
+                {
+                    throw VulkanProfilingError("Duplicate performance counter '" + request.numerator + "'");
+                }
+                raw_indices.push_back(numerator);
+                bind(col, numerator, false);
+            }
+            else
+            {
+                // A ratio requires both operands on the same queue family.
+                const uint32_t denominator = FindCounter(request.denominator, descriptions);
+                if (denominator == UINT32_MAX)
+                {
+                    continue;
+                }
+                bind(col, numerator, false);
+                bind(col, denominator, true);
+            }
+            auto& column = columns_[col];
+            column.name  = column.numerator.name;
+            if (!headers[col].empty())
+            {
+                column.name = headers[col];
+            }
+            else if (column.IsRatio())
+            {
+                column.name += "/" + column.denominator.name;
+            }
+            column.width = std::max(column.width, static_cast<int>(column.name.size()));
             found[col] = true;
-            set.indices.push_back(index);
-            set.results.push_back({ col, counter.storage });
         }
         if (!set.indices.empty())
         {
@@ -321,11 +438,18 @@ void VulkanCommandBufferProfiler::EnableCounters(VkDevice                       
             sets.emplace(family, std::move(set));
         }
     }
-    for (size_t col = 0; col < names.size(); ++col)
+    for (size_t col = 0; col < requests.size(); ++col)
     {
         if (!found[col])
         {
-            throw VulkanProfilingError("Unknown performance counter '" + names[col] + "' on requested queue families");
+            const auto& request = requests[col];
+            if (!request.denominator.empty())
+            {
+                throw VulkanProfilingError("No requested queue family exposes both performance counters '" +
+                                           request.numerator + "' and '" + request.denominator + "'");
+            }
+            throw VulkanProfilingError("Unknown performance counter '" + request.numerator +
+                                       "' on requested queue families");
         }
     }
 
@@ -596,14 +720,18 @@ void VulkanCommandBufferProfiler::Collect(VkDevice device, const graphics::Vulka
                                            std::to_string(r.id));
             }
             r.values.resize(columns_.size());
-            for (size_t i = 0; i < results.size(); ++i)
+            for (const auto& result : set.results)
             {
-                const auto [col, storage] = set.results[i];
-                auto&      column         = columns_[col];
-                CounterSum single;
-                single.Add(results[i], storage);
-                column.width  = std::max(column.width, static_cast<int>(single.Format(column.unit).size()));
-                r.values[col] = { results[i], storage };
+                auto& reading = r.values[result.column];
+                auto& operand = result.denominator ? reading.denominator : reading.numerator;
+                operand       = { results[result.index], result.storage };
+            }
+            for (size_t i = 0; i < r.values.size(); ++i)
+            {
+                auto&     column = columns_[i];
+                ColumnSum single;
+                single.Add(r.values[i], column.IsRatio());
+                column.width = std::max(column.width, static_cast<int>(single.Format(column).size()));
             }
         }
     }
@@ -643,6 +771,21 @@ static std::string FormatMicroseconds(double us)
     return output.str();
 }
 
+bool VulkanCommandBufferProfiler::CounterReading::IsFinite() const
+{
+    switch (storage)
+    {
+        case VK_PERFORMANCE_COUNTER_STORAGE_FLOAT32_KHR:
+            return std::isfinite(value.float32);
+        case VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR:
+            return std::isfinite(value.float64);
+        case VK_PERFORMANCE_COUNTER_STORAGE_MAX_ENUM_KHR:
+            return false;
+        default:
+            return true;
+    }
+}
+
 void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream& output) const
 {
     struct Totals
@@ -652,7 +795,7 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
         double graphics = 0.0;
         double compute  = 0.0;
         double transfer = 0.0;
-        std::vector<CounterSum> counters;
+        std::vector<ColumnSum> counters;
 
         double All() const { return graphics + compute + transfer; }
     };
@@ -677,16 +820,14 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
             for (size_t i = 0; i < r.values.size(); ++i)
             {
                 const auto& reading = r.values[i];
-                // Undefined ratios (e.g. zero cache accesses) must not poison other readings.
-                if ((reading.storage == VK_PERFORMANCE_COUNTER_STORAGE_FLOAT32_KHR &&
-                     !std::isfinite(reading.value.float32)) ||
-                    (reading.storage == VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR &&
-                     !std::isfinite(reading.value.float64)))
+                // Include both readings or neither so the sums cover identical work.
+                const bool ratio = columns[i].IsRatio();
+                if (!reading.numerator.IsFinite() || (ratio && !reading.denominator.IsFinite()))
                 {
                     continue;
                 }
-                totals.counters[i].Add(reading.value, reading.storage);
-                total.counters[i].Add(reading.value, reading.storage);
+                totals.counters[i].Add(reading, ratio);
+                total.counters[i].Add(reading, ratio);
             }
         }
     }
@@ -738,12 +879,12 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
                    << r.id << "  " << std::setw(duration_width) << FormatMicroseconds(r.us);
             for (size_t i = 0; i < columns_.size(); ++i)
             {
-                CounterSum single;
+                ColumnSum single;
                 if (!r.values.empty())
                 {
-                    single.Add(r.values[i].value, r.values[i].storage);
+                    single.Add(r.values[i], columns[i].IsRatio());
                 }
-                output << "  " << std::setw(columns[i].width) << single.Format(columns[i].unit);
+                output << "  " << std::setw(columns[i].width) << single.Format(columns[i]);
             }
             output << '\n';
         }
@@ -753,7 +894,7 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
     auto widen_totals = [&](const Totals& totals) {
         for (size_t i = 0; i < totals.counters.size(); ++i)
         {
-            const auto value = totals.counters[i].Format(columns[i].unit);
+            const auto value = totals.counters[i].Format(columns[i]);
             columns[i].width = std::max(columns[i].width, static_cast<int>(value.size()));
         }
     };
@@ -786,7 +927,7 @@ void VulkanCommandBufferProfiler::Report(uint64_t last_full_frame, std::ostream&
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const auto& column = columns[i];
-            output << "  " << std::setw(column.width) << totals.counters[i].Format(column.unit);
+            output << "  " << std::setw(column.width) << totals.counters[i].Format(column);
         }
         output << '\n';
     };

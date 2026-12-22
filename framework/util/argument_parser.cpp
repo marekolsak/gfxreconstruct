@@ -217,7 +217,9 @@ ArgumentParser::ArgumentParser(const std::map<std::string, std::string>& setting
                     continue;
                 }
 
-                argument_values_[cur_argument.second].push_back(value);
+                auto& values = argument_values_[cur_argument.second];
+                argument_order_.emplace_back(cur_argument.first, values.size());
+                values.push_back(value);
                 matched = true;
                 break;
             }
@@ -312,17 +314,17 @@ void ArgumentParser::Init(std::vector<std::string> command_line_args,
 
         // Strip off any quotes surrounding the whole string
         std::string current_argument = command_line_args[cur_arg];
-        if (current_argument.front() == '\"')
+        if (!current_argument.empty() && current_argument.front() == '\"')
         {
             current_argument.erase(current_argument.begin());
         }
-        if (current_argument.back() == '\"')
+        if (!current_argument.empty() && current_argument.back() == '\"')
         {
             current_argument.pop_back();
         }
 
         // Optional option/argument
-        if (current_argument.front() == '-')
+        if (!current_argument.empty() && current_argument.front() == '-')
         {
             for (const auto& cur_option : options_indices_)
             {
@@ -335,38 +337,33 @@ void ArgumentParser::Init(std::vector<std::string> command_line_args,
             }
             if (!is_option)
             {
-                for (const auto& cur_argument : arguments_indices_)
+                // Accept both --name=value and --name value. Only split the
+                // option token, since a separate value may itself contain '='.
+                const auto separator = current_argument.find('=');
+                const auto name      = current_argument.substr(0, separator);
+                auto       it        = arguments_indices_.find(name);
+                if (it != arguments_indices_.end())
                 {
-                    if (cur_argument.first == current_argument)
+                    is_argument = true;
+                    if (separator == std::string::npos && cur_arg + 1 == command_line_args.size())
                     {
-                        // Make sure we have room for the argument's value.
-                        if (cur_arg == (command_line_args.size() - 1))
-                        {
-                            // We're on the last argument, so add this to the invalid list.
-                            invalid_values_present_.push_back(current_argument);
-                            is_invalid_ = true;
-                        }
-                        else
-                        {
-                            // Get the next value and strip off any quotes surrounding the whole string
-                            std::string argument_value = command_line_args[++cur_arg];
-                            if (!argument_value.empty())
-                            {
-                                if (argument_value.front() == '\"')
-                                {
-                                    argument_value.erase(argument_value.begin());
-                                }
-                                if (argument_value.back() == '\"')
-                                {
-                                    argument_value.pop_back();
-                                }
-                            }
-                            argument_values_[cur_argument.second].push_back(argument_value);
-                        }
-
-                        is_argument = true;
-                        break;
+                        invalid_values_present_.push_back(current_argument);
+                        is_invalid_ = true;
+                        continue;
                     }
+                    std::string value = separator == std::string::npos ? command_line_args[++cur_arg]
+                                                                       : current_argument.substr(separator + 1);
+                    if (!value.empty() && value.front() == '"')
+                    {
+                        value.erase(value.begin());
+                    }
+                    if (!value.empty() && value.back() == '"')
+                    {
+                        value.pop_back();
+                    }
+                    auto& values = argument_values_[it->second];
+                    argument_order_.emplace_back(name, values.size());
+                    values.push_back(std::move(value));
                 }
             }
             if (!is_option && !is_argument)

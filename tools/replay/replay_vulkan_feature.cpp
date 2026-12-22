@@ -105,6 +105,7 @@ const char kSavePipelineCacheArgument[]             = "--save-pipeline-cache";
 const char kLoadPipelineCacheArgument[]             = "--load-pipeline-cache";
 const char kCreateNewPipelineCacheOption[]          = "--add-new-pipeline-caches";
 const char kDeduplicateDevice[]                     = "--deduplicate-device";
+const char kAddPerfCounterRatio[]                   = "--add-perf-counter-ratio";
 const char kAddPerfCounter[]                        = "--add-perf-counter";
 const char kRemapComputeOnGfx[]                     = "--remap-compute-on-gfx";
 const char kIdleBeforeSubmit[]                      = "--idle-before-submit";
@@ -494,7 +495,17 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
     replay_options.do_device_deduplication      = arg_parser.IsOptionSet(kDeduplicateDevice);
 
     GetWaitBeforeFirstSubmit(arg_parser, replay_options.wait_before_first_submit);
-    replay_options.perf_counters               = arg_parser.GetArgumentValues(kAddPerfCounter);
+    arg_parser.ForEachArgument([&](const std::string& name, const std::string& value) {
+        if (name == kAddPerfCounter)
+        {
+            replay_options.perf_counters.push_back({ value, {} });
+        }
+        else if (name == kAddPerfCounterRatio)
+        {
+            const auto slash = value.find('/');
+            replay_options.perf_counters.push_back({ value.substr(0, slash), value.substr(slash + 1) });
+        }
+    });
     replay_options.remap_compute_on_gfx        = arg_parser.IsOptionSet(kRemapComputeOnGfx);
     replay_options.idle_before_submit          = arg_parser.IsOptionSet(kIdleBeforeSubmit);
     replay_options.serialize_render_passes     = arg_parser.IsOptionSet(kSerializeRenderPasses);
@@ -702,6 +713,12 @@ std::vector<util::FeatureOptionDesc> ReplayVulkanFeature::GetOptionDescs() const
                  "more counters. Names ignore case and accept underscores for spaces." },
                true,
                kAddPerfCounter },
+             { "<name1>/<name2>[:header]",
+               { "Add 100 * name1 / name2 as a percentage to --profile-cmdbuf.",
+                 "Append :header to set a column heading without whitespace.",
+                 "Repeat for more ratios. The operands need no --add-perf-counter." },
+               true,
+               kAddPerfCounterRatio },
              { "",
                { "Replay compute queues on distinct graphics queues.", "Requires --profile-cmdbuf." },
                false,
