@@ -179,6 +179,10 @@ VulkanCommandBufferProfiler::Batch& VulkanCommandBufferProfiler::AddBatch(uint64
     batch.frame       = frame;
     batch.queue       = queue.capture_id;
     batch.queue_flags = flags;
+    if (queue.remapped_compute)
+    {
+        batch.queue_flags = VK_QUEUE_COMPUTE_BIT;
+    }
     return batch;
 }
 

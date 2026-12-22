@@ -184,6 +184,11 @@ bool RunReplay(std::unique_ptr<decode::FileProcessor>&                          
         GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --isolate-render-passes");
         return false;
     }
+    if (!profile && arg_parser.IsOptionSet("--remap-compute-on-gfx"))
+    {
+        GFXRECON_WRITE_CONSOLE("--remap-compute-on-gfx requires --profile-cmdbuf");
+        return false;
+    }
     if (profile && arg_parser.IsOptionSet(kSyncOption))
     {
         GFXRECON_WRITE_CONSOLE("--profile-cmdbuf cannot be combined with --sync");

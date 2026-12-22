@@ -311,6 +311,8 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
         std::vector<std::string>                  trim_extensions;
         VkDeviceGroupDeviceCreateInfo             modified_device_group_create_info;
         std::vector<VkPhysicalDevice>             replay_device_group;
+        VulkanComputeQueueRemap                   compute_queue_remap;
+        std::vector<float>                        graphics_priorities;
         graphics::VulkanDeviceUtil                device_util;
         graphics::VulkanDevicePropertyFeatureInfo property_feature_info;
         VulkanSwapchain::ExternalSyncType         external_sync_type{ VulkanSwapchain::ExternalSyncType::QueueSubmit };
@@ -2300,14 +2302,21 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
      *
      * @param   device_info a device info struct
      * @param   create_info the create-info to modify in place
+     * @param   families storage for remapped sharing indices through the Vulkan call
      */
-    void ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info, VkBufferCreateInfo& create_info) const;
+    void ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info,
+                                            VkBufferCreateInfo&     create_info,
+                                            std::vector<uint32_t>&  families) const;
 
-    /// @copydoc ApplyReplayCreateInfoModifications(const VulkanDeviceInfo*, VkBufferCreateInfo&) const
-    void ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info, VkImageCreateInfo& create_info) const;
+    /// @copydoc ApplyReplayCreateInfoModifications(const VulkanDeviceInfo*, VkBufferCreateInfo&,
+    /// std::vector<uint32_t>&) const
+    void ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info,
+                                            VkImageCreateInfo&      create_info,
+                                            std::vector<uint32_t>&  families) const;
 
     /**
-     * @copydoc ApplyReplayCreateInfoModifications(const VulkanDeviceInfo*, VkBufferCreateInfo&) const
+     * @copydoc ApplyReplayCreateInfoModifications(const VulkanDeviceInfo*, VkBufferCreateInfo&, std::vector<uint32_t>&)
+     * const
      *
      * @param   description_storage backing store for the modified VkTensorDescriptionARM, which the
      *                              create-info points to and which must outlive the create-info.

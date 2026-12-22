@@ -24,6 +24,7 @@
 #ifndef GFXRECON_DECODE_VULKAN_OBJECT_INFO_H
 #define GFXRECON_DECODE_VULKAN_OBJECT_INFO_H
 
+#include "decode/vulkan_compute_queue_remap.h"
 #include "decode/vulkan_resource_allocator.h"
 #include "decode/window.h"
 #include "format/format.h"
@@ -402,6 +403,7 @@ struct VulkanDeviceInfo : public VulkanObjectInfo<VkDevice>
     graphics::VulkanDeviceVersionExtensionInfo version_extension_info;
 
     graphics::VulkanQueueFamilyFlags enabled_queue_family_flags;
+    VulkanComputeQueueRemap          compute_queue_remap;
 
     std::vector<VkPhysicalDevice> replay_device_group;
 
@@ -419,6 +421,7 @@ struct VulkanDeviceInfo : public VulkanObjectInfo<VkDevice>
         property_feature_info      = source_info->property_feature_info;
         version_extension_info     = source_info->version_extension_info;
         enabled_queue_family_flags = source_info->enabled_queue_family_flags;
+        compute_queue_remap        = source_info->compute_queue_remap;
         replay_device_group        = source_info->replay_device_group;
         duplicate_source_id        = source_info->capture_id;
     }
@@ -430,6 +433,7 @@ struct VulkanQueueInfo : public VulkanObjectInfo<VkQueue>
     std::unordered_map<uint32_t, size_t> array_counts;
     uint32_t                             family_index;
     uint32_t                             queue_index;
+    bool                                 remapped_compute{ false };
 };
 
 struct VulkanSemaphoreInfo : public VulkanObjectInfo<VkSemaphore>
@@ -470,6 +474,7 @@ struct VulkanDeviceMemoryInfo : public VulkanObjectInfo<VkDeviceMemory>
 struct VulkanAccelerationStructureKHRInfo;
 struct VulkanBufferInfo : public VulkanObjectInfo<VkBuffer>
 {
+    bool captured_concurrent{ false };
     // The following values are only used for memory portability.
     VulkanResourceAllocator::ResourceData allocator_data{ 0 };
     VkDeviceAddress                       capture_address{ 0 };
@@ -507,6 +512,7 @@ struct VulkanBufferViewInfo : public VulkanObjectInfo<VkBufferView>
 
 struct VulkanImageInfo : public VulkanObjectInfo<VkImage>
 {
+    bool                                 captured_concurrent{ false };
     std::unordered_map<uint32_t, size_t> array_counts;
 
     format::HandleId swapchain_id{ format::kNullHandleId };
@@ -684,6 +690,7 @@ struct VulkanSurfaceKHRInfo : public VulkanObjectInfo<VkSurfaceKHR>
 
 struct VulkanSwapchainKHRInfo : public VulkanObjectInfo<VkSwapchainKHR>
 {
+    bool                  captured_concurrent{ false };
     VkSurfaceKHR          surface{ VK_NULL_HANDLE };
     format::HandleId      surface_id{ format::kNullHandleId };
     VulkanDeviceInfo*     device_info{ nullptr };
@@ -782,6 +789,7 @@ struct VulkanShaderEXTInfo : VulkanObjectInfoAsync<VkShaderEXT>
 struct VulkanCommandPoolInfo : public VulkanPoolInfo<VkCommandPool>
 {
     uint32_t                 family_index = 0;
+    uint32_t                 capture_family_index = 0;
     VkCommandPoolCreateFlags create_flags = 0;
 };
 

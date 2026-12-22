@@ -3798,6 +3798,21 @@ void VulkanReplayConsumerBase::ModifyCreateDeviceInfo(
                 physical_device, &replay_queue_family_count, replay_queue_family_properties.data());
         }
 
+        // Merge before clamping: each captured compute queue needs a distinct
+        // logical queue, even if two queues ultimately use the same engine.
+        std::vector<VkDeviceQueueCreateInfo> requests;
+        if (options_.remap_compute_on_gfx)
+        {
+            requests.assign(modified_create_info.pQueueCreateInfos,
+                            modified_create_info.pQueueCreateInfos + modified_create_info.queueCreateInfoCount);
+            create_state.compute_queue_remap.Configure(physical_device_info->capture_queue_family_properties,
+                                                       replay_queue_family_properties,
+                                                       requests,
+                                                       create_state.graphics_priorities);
+            modified_create_info.pQueueCreateInfos    = requests.data();
+            modified_create_info.queueCreateInfoCount = static_cast<uint32_t>(requests.size());
+        }
+
         std::vector<VkDeviceQueueCreateInfo>& modified_queue_create_infos = create_state.modified_queue_create_infos;
         modified_queue_create_infos.reserve(modified_create_info.queueCreateInfoCount);
         std::string adjustments;
@@ -4168,6 +4183,7 @@ VkResult VulkanReplayConsumerBase::PostCreateDeviceUpdateState(VulkanPhysicalDev
 
     GFXRECON_ASSERT(device_info != nullptr);
     device_info->replay_device_group = std::move(create_state.replay_device_group);
+    device_info->compute_queue_remap = std::move(create_state.compute_queue_remap);
     device_info->extensions          = std::move(create_state.trim_extensions);
     device_info->parent              = physical_device;
 
@@ -4626,6 +4642,8 @@ uint32_t VulkanReplayConsumerBase::MapQueueFamilyIndex(const VulkanDeviceInfo*  
                                                        uint32_t                 queue_family_index,
                                                        VkDeviceQueueCreateFlags create_flags)
 {
+    queue_family_index = device_info->compute_queue_remap.Family(queue_family_index);
+
     // queue-families that cannot run graphics, compute or transfer work are no substitute for a captured family,
     // even when the replay-device happens to provide the same family-index (e.g. compute -> video-decode).
     constexpr VkQueueFlags usable_queue_flags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
@@ -4649,6 +4667,17 @@ uint32_t VulkanReplayConsumerBase::MapQueueFamilyIndex(const VulkanDeviceInfo*  
         auto it = family_flags.queue_family_queue_counts.find(family_index);
         return it != family_flags.queue_family_queue_counts.end() && it->second.count(create_flags) != 0;
     };
+
+    // A captured sparse-only queue may synchronize with graphics queue zero.
+    // Keep it independent when the replay family supports sparse binding.
+    const auto& captured = family_flags.capture_queue_family_properties_flags;
+    if (device_info->compute_queue_remap.Active() && queue_family_index < captured.size() &&
+        (captured[queue_family_index] & (usable_queue_flags | VK_QUEUE_SPARSE_BINDING_BIT)) ==
+            VK_QUEUE_SPARSE_BINDING_BIT &&
+        (queue_flags(queue_family_index) & VK_QUEUE_SPARSE_BINDING_BIT) && provides_flags(queue_family_index))
+    {
+        return queue_family_index;
+    }
 
     if (is_usable(queue_family_index) && provides_flags(queue_family_index))
     {
@@ -4734,6 +4763,7 @@ void VulkanReplayConsumerBase::MapDeviceQueue(const VulkanDeviceInfo*  device_in
     const uint32_t captured_family_index = queue_family_index;
     const uint32_t captured_queue_index  = queue_index;
 
+    queue_index        = device_info->compute_queue_remap.Index(queue_family_index, queue_index);
     queue_family_index = MapQueueFamilyIndex(device_info, queue_family_index, create_flags);
 
     // queue-counts are clamped to the replay-device at device-creation, which is reported there.
@@ -4781,6 +4811,7 @@ void VulkanReplayConsumerBase::OverrideGetDeviceQueue(PFN_vkGetDeviceQueue      
     VkQueue* out_pQueue = pQueue->GetHandlePointer();
 
     // vkGetDeviceQueue can only retrieve queues created without flags
+    const uint32_t captured_family = queueFamilyIndex;
     MapDeviceQueue(device_info, queueFamilyIndex, queueIndex, 0);
 
     func(device, queueFamilyIndex, queueIndex, out_pQueue);
@@ -4791,6 +4822,7 @@ void VulkanReplayConsumerBase::OverrideGetDeviceQueue(PFN_vkGetDeviceQueue      
     auto queue_info          = reinterpret_cast<VulkanQueueInfo*>(pQueue->GetConsumerData(0));
     queue_info->parent       = device;
     queue_info->family_index = queueFamilyIndex;
+    queue_info->remapped_compute = device_info->compute_queue_remap.IsCompute(captured_family);
     queue_info->queue_index  = queueIndex;
 }
 
@@ -4819,6 +4851,7 @@ void VulkanReplayConsumerBase::OverrideGetDeviceQueue2(PFN_vkGetDeviceQueue2    
     auto queue_info          = reinterpret_cast<VulkanQueueInfo*>(pQueue->GetConsumerData(0));
     queue_info->parent       = device;
     queue_info->family_index = modified_queue_info.queueFamilyIndex;
+    queue_info->remapped_compute = device_info->compute_queue_remap.IsCompute(in_pQueueInfo->queueFamilyIndex);
     queue_info->queue_index  = modified_queue_info.queueIndex;
 }
 
@@ -5161,6 +5194,56 @@ void VulkanReplayConsumerBase::OverrideCmdResetEvent(PFN_vkCmdResetEvent      fu
     func(command_buffer_info->handle, event_info->handle, stageMask);
 }
 
+// Like handle mapping, update the decoded call's replay storage before
+// dispatch. The metadata retains the capture IDs for resource lookups.
+template <typename BufferBarrier, typename ImageBarrier>
+static void RemapQueueBarriers(CommonObjectInfoTable&                     objects,
+                               const VulkanCommandBufferInfo&             cb,
+                               const StructPointerDecoder<BufferBarrier>* buffers,
+                               const StructPointerDecoder<ImageBarrier>*  images)
+{
+    const auto& remap = objects.GetVkDeviceInfo(cb.parent_id)->compute_queue_remap;
+    if (!remap.Active())
+    {
+        return;
+    }
+    const uint32_t family = objects.GetVkCommandPoolInfo(cb.pool_id)->capture_family_index;
+    if (buffers)
+    {
+        for (const auto& item : buffers->GetMetaStructSpan())
+        {
+            auto& barrier = *item.decoded_value;
+            if (barrier.srcQueueFamilyIndex != VK_QUEUE_FAMILY_IGNORED)
+            {
+                const auto* buffer = objects.GetVkBufferInfo(item.buffer);
+                remap.RemapBarrier(barrier, family, buffer && buffer->captured_concurrent);
+            }
+        }
+    }
+    if (images)
+    {
+        for (const auto& item : images->GetMetaStructSpan())
+        {
+            auto& barrier = *item.decoded_value;
+            if (barrier.srcQueueFamilyIndex != VK_QUEUE_FAMILY_IGNORED)
+            {
+                const auto* image = objects.GetVkImageInfo(item.image);
+                remap.RemapBarrier(barrier, family, image && image->captured_concurrent);
+            }
+        }
+    }
+}
+
+static void RemapQueueBarriers(CommonObjectInfoTable&                                objects,
+                               const VulkanCommandBufferInfo&                        cb,
+                               const StructPointerDecoder<Decoded_VkDependencyInfo>* dependencies)
+{
+    for (const auto& dep : dependencies->GetMetaStructSpan())
+    {
+        RemapQueueBarriers(objects, cb, dep.pBufferMemoryBarriers, dep.pImageMemoryBarriers);
+    }
+}
+
 void VulkanReplayConsumerBase::OverrideCmdSetEvent2(PFN_vkCmdSetEvent2                              func,
                                                     VulkanCommandBufferInfo*                        command_buffer_info,
                                                     VulkanEventInfo*                                event_info,
@@ -5168,6 +5251,10 @@ void VulkanReplayConsumerBase::OverrideCmdSetEvent2(PFN_vkCmdSetEvent2          
 {
     GFXRECON_ASSERT(command_buffer_info != nullptr && event_info != nullptr && pDependencyInfo != nullptr);
 
+    if (options_.remap_compute_on_gfx)
+    {
+        RemapQueueBarriers(GetObjectInfoTable(), *command_buffer_info, pDependencyInfo);
+    }
     command_buffer_info->recorded_event_ops.emplace_back(event_info->capture_id, true);
     track_event_state_ = true;
     func(command_buffer_info->handle, event_info->handle, pDependencyInfo->GetPointer());
@@ -7593,7 +7680,8 @@ VulkanReplayConsumerBase::OverrideCreateBuffer(PFN_vkCreateBuffer               
     auto               replay_create_info   = pCreateInfo->GetPointer();
     VkBufferCreateInfo modified_create_info = *replay_create_info;
 
-    ApplyReplayCreateInfoModifications(device_info, modified_create_info);
+    std::vector<uint32_t> families;
+    ApplyReplayCreateInfoModifications(device_info, modified_create_info, families);
 
     // Check for a buffer device address.
     bool uses_address = false;
@@ -7679,20 +7767,21 @@ VulkanReplayConsumerBase::OverrideCreateBuffer(PFN_vkCreateBuffer               
         buffer_info->usage          = replay_create_info->usage;
         buffer_info->size           = replay_create_info->size;
 
-        if ((replay_create_info->sharingMode == VK_SHARING_MODE_CONCURRENT) &&
-            (replay_create_info->queueFamilyIndexCount > 0) && (replay_create_info->pQueueFamilyIndices != nullptr))
+        buffer_info->captured_concurrent = replay_create_info->sharingMode == VK_SHARING_MODE_CONCURRENT;
+        if ((modified_create_info.sharingMode == VK_SHARING_MODE_CONCURRENT) &&
+            (modified_create_info.queueFamilyIndexCount > 0) && (modified_create_info.pQueueFamilyIndices != nullptr))
         {
-            buffer_info->queue_family_index = replay_create_info->pQueueFamilyIndices[0];
+            buffer_info->queue_family_index = modified_create_info.pQueueFamilyIndices[0];
         }
         else
         {
-            buffer_info->queue_family_index = 0;
+            buffer_info->queue_family_index = families.empty() ? 0 : families.front();
         }
 
         buffer_info->queue_family_indices =
-            graphics::GetConcurrentQueueFamilyIndices(replay_create_info->sharingMode,
-                                                      replay_create_info->queueFamilyIndexCount,
-                                                      replay_create_info->pQueueFamilyIndices);
+            graphics::GetConcurrentQueueFamilyIndices(modified_create_info.sharingMode,
+                                                      modified_create_info.queueFamilyIndexCount,
+                                                      modified_create_info.pQueueFamilyIndices);
 
         // track buffer-handle
         buffer_info->capture_id = capture_id;
@@ -7784,7 +7873,8 @@ VulkanReplayConsumerBase::OverrideCreateImage(PFN_vkCreateImage                 
     auto              replay_create_info   = pCreateInfo->GetPointer();
     VkImageCreateInfo modified_create_info = *replay_create_info;
 
-    ApplyReplayCreateInfoModifications(device_info, modified_create_info);
+    std::vector<uint32_t> families;
+    ApplyReplayCreateInfoModifications(device_info, modified_create_info, families);
 
     // The external-memory and external-format state the helper left behind, for the bookkeeping below.
     auto* external_memory = graphics::vulkan_struct_get_pnext<VkExternalMemoryImageCreateInfo>(&modified_create_info);
@@ -7871,6 +7961,7 @@ VulkanReplayConsumerBase::OverrideCreateImage(PFN_vkCreateImage                 
                                                    graphics::GetFormatAspects(modified_create_info.format));
         image_info->subresource_layouts.SetUniformLayout(modified_create_info.initialLayout);
 
+        image_info->captured_concurrent = replay_create_info->sharingMode == VK_SHARING_MODE_CONCURRENT;
         if ((modified_create_info.sharingMode == VK_SHARING_MODE_CONCURRENT) &&
             (modified_create_info.queueFamilyIndexCount > 0) && (modified_create_info.pQueueFamilyIndices != nullptr))
         {
@@ -7878,7 +7969,7 @@ VulkanReplayConsumerBase::OverrideCreateImage(PFN_vkCreateImage                 
         }
         else
         {
-            image_info->queue_family_index = 0;
+            image_info->queue_family_index = families.empty() ? 0 : families.front();
         }
 
         image_info->queue_family_indices =
@@ -8349,6 +8440,10 @@ void VulkanReplayConsumerBase::OverrideCmdPipelineBarrier(
     uint32_t                                                   imageMemoryBarrierCount,
     const StructPointerDecoder<Decoded_VkImageMemoryBarrier>*  pImageMemoryBarriers)
 {
+    if (options_.remap_compute_on_gfx)
+    {
+        RemapQueueBarriers(GetObjectInfoTable(), *command_buffer_info, pBufferMemoryBarriers, pImageMemoryBarriers);
+    }
     swapchain_->CmdPipelineBarrier(func,
                                    command_buffer_info,
                                    srcStageMask,
@@ -8372,6 +8467,10 @@ void VulkanReplayConsumerBase::OverrideCmdPipelineBarrier2(
     VulkanCommandBufferInfo*                        command_buffer_info,
     StructPointerDecoder<Decoded_VkDependencyInfo>* pDependencyInfo)
 {
+    if (options_.remap_compute_on_gfx)
+    {
+        RemapQueueBarriers(GetObjectInfoTable(), *command_buffer_info, pDependencyInfo);
+    }
     swapchain_->CmdPipelineBarrier2(func, command_buffer_info, pDependencyInfo->GetPointer());
 
     if (pDependencyInfo != nullptr)
@@ -8410,6 +8509,10 @@ void VulkanReplayConsumerBase::OverrideCmdWaitEvents(
     uint32_t                                                   imageMemoryBarrierCount,
     const StructPointerDecoder<Decoded_VkImageMemoryBarrier>*  pImageMemoryBarriers)
 {
+    if (options_.remap_compute_on_gfx)
+    {
+        RemapQueueBarriers(GetObjectInfoTable(), *command_buffer_info, pBufferMemoryBarriers, pImageMemoryBarriers);
+    }
     func(command_buffer_info->handle,
          eventCount,
          pEvents->GetHandlePointer(),
@@ -8435,6 +8538,10 @@ void VulkanReplayConsumerBase::OverrideCmdWaitEvents2(
     HandlePointerDecoder<VkEvent>*                        pEvents,
     const StructPointerDecoder<Decoded_VkDependencyInfo>* pDependencyInfos)
 {
+    if (options_.remap_compute_on_gfx)
+    {
+        RemapQueueBarriers(GetObjectInfoTable(), *command_buffer_info, pDependencyInfos);
+    }
     func(command_buffer_info->handle, eventCount, pEvents->GetHandlePointer(), pDependencyInfos->GetPointer());
 
     const auto* dependency_info_meta = pDependencyInfos->GetMetaStructPointer();
@@ -9394,6 +9501,12 @@ VkResult VulkanReplayConsumerBase::OverrideCreateSwapchainKHR(
     GFXRECON_ASSERT(swapchain_info != nullptr);
 
     VkSwapchainCreateInfoKHR modified_create_info = (*replay_create_info);
+    std::vector<uint32_t>    families;
+    device_info->compute_queue_remap.RemapSharing(modified_create_info.imageSharingMode,
+                                                  modified_create_info.queueFamilyIndexCount,
+                                                  modified_create_info.pQueueFamilyIndices,
+                                                  families);
+    swapchain_info->captured_concurrent = replay_create_info->imageSharingMode == VK_SHARING_MODE_CONCURRENT;
 
     // might be passed via pNext-chain
     std::optional<VkImageFormatListCreateInfo> format_list_create_info;
@@ -9710,18 +9823,18 @@ VkResult VulkanReplayConsumerBase::OverrideCreateSwapchainKHR(
 
     if ((result == VK_SUCCESS) && ((*replay_swapchain) != VK_NULL_HANDLE))
     {
-        if ((replay_create_info->imageSharingMode == VK_SHARING_MODE_CONCURRENT) &&
-            (replay_create_info->queueFamilyIndexCount > 0) && (replay_create_info->pQueueFamilyIndices != nullptr))
+        if ((modified_create_info.imageSharingMode == VK_SHARING_MODE_CONCURRENT) &&
+            (modified_create_info.queueFamilyIndexCount > 0) && (modified_create_info.pQueueFamilyIndices != nullptr))
         {
-            swapchain_info->queue_family_indices.resize(replay_create_info->queueFamilyIndexCount);
+            swapchain_info->queue_family_indices.resize(modified_create_info.queueFamilyIndexCount);
             std::memcpy(swapchain_info->queue_family_indices.data(),
-                        replay_create_info->pQueueFamilyIndices,
-                        sizeof(uint32_t) * replay_create_info->queueFamilyIndexCount);
+                        modified_create_info.pQueueFamilyIndices,
+                        sizeof(uint32_t) * modified_create_info.queueFamilyIndexCount);
         }
         else
         {
             swapchain_info->queue_family_indices.clear();
-            swapchain_info->queue_family_indices.emplace_back(0);
+            swapchain_info->queue_family_indices.emplace_back(families.empty() ? 0 : families.front());
         }
 
         swapchain_info->surface    = replay_create_info->surface;
@@ -9873,6 +9986,7 @@ VkResult VulkanReplayConsumerBase::OverrideGetSwapchainImagesKHR(PFN_vkGetSwapch
                 image_info->sample_count = VK_SAMPLE_COUNT_1_BIT;
                 image_info->type         = VK_IMAGE_TYPE_2D;
                 image_info->swapchain_id = swapchain_info->capture_id;
+                image_info->captured_concurrent = swapchain_info->captured_concurrent;
 
                 // Initialize() leaves every subresource VK_IMAGE_LAYOUT_UNDEFINED, where swapchain images start.
                 image_info->subresource_layouts.Initialize(
@@ -9921,6 +10035,7 @@ VkResult VulkanReplayConsumerBase::OverrideGetSwapchainImagesKHR(PFN_vkGetSwapch
                 image_info->sample_count = VK_SAMPLE_COUNT_1_BIT;
                 image_info->type         = VK_IMAGE_TYPE_2D;
                 image_info->swapchain_id = swapchain_info->capture_id;
+                image_info->captured_concurrent = swapchain_info->captured_concurrent;
 
                 // Initialize() leaves every subresource VK_IMAGE_LAYOUT_UNDEFINED, where swapchain images start.
                 image_info->subresource_layouts.Initialize(
@@ -12212,6 +12327,7 @@ VkResult VulkanReplayConsumerBase::OverrideCreateCommandPool(
         modified_create_info.queueFamilyIndex =
             MapQueueFamilyIndex(device_info, modified_create_info.queueFamilyIndex, queue_create_flags);
         command_pool_info->family_index = modified_create_info.queueFamilyIndex;
+        command_pool_info->capture_family_index = create_info->queueFamilyIndex;
         create_info = &modified_create_info;
     }
 
@@ -14049,8 +14165,12 @@ bool VulkanReplayConsumerBase::CanPreserveExternalMemory(const VulkanDeviceInfo*
 }
 
 void VulkanReplayConsumerBase::ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info,
-                                                                  VkBufferCreateInfo&     create_info) const
+                                                                  VkBufferCreateInfo&     create_info,
+                                                                  std::vector<uint32_t>&  families) const
 {
+    device_info->compute_queue_remap.RemapSharing(
+        create_info.sharingMode, create_info.queueFamilyIndexCount, create_info.pQueueFamilyIndices, families);
+
     auto* external_memory = graphics::vulkan_struct_get_pnext<VkExternalMemoryBufferCreateInfo>(&create_info);
     if (external_memory != nullptr && !CanPreserveExternalMemory(device_info) &&
         (external_memory->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT))
@@ -14090,8 +14210,12 @@ void VulkanReplayConsumerBase::ApplyReplayCreateInfoModifications(const VulkanDe
 }
 
 void VulkanReplayConsumerBase::ApplyReplayCreateInfoModifications(const VulkanDeviceInfo* device_info,
-                                                                  VkImageCreateInfo&      create_info) const
+                                                                  VkImageCreateInfo&      create_info,
+                                                                  std::vector<uint32_t>&  families) const
 {
+    device_info->compute_queue_remap.RemapSharing(
+        create_info.sharingMode, create_info.queueFamilyIndexCount, create_info.pQueueFamilyIndices, families);
+
     // replaying a trimmed capture, dump-resources or present-override might require us to copy from images
     // NOTE: we skip TRANSFER_SRC_BIT flag when other incompatible flags are present
     if ((replaying_trimmed_capture_ || options_.dumping_resources || !options_.present_override_image_name.empty()) &&
@@ -14178,7 +14302,8 @@ bool VulkanReplayConsumerBase::ResolveAliasingGroupMember(const VulkanDeviceInfo
         }
 
         VkBufferCreateInfo modified_create_info = *create_info;
-        ApplyReplayCreateInfoModifications(device_info, modified_create_info);
+        std::vector<uint32_t> families;
+        ApplyReplayCreateInfoModifications(device_info, modified_create_info, families);
 
         const auto get_requirements =
             device_info->version_extension_info.SelectApiCallFlavor(VK_API_VERSION_1_3,
@@ -14219,7 +14344,8 @@ bool VulkanReplayConsumerBase::ResolveAliasingGroupMember(const VulkanDeviceInfo
         }
 
         VkImageCreateInfo modified_create_info = *create_info;
-        ApplyReplayCreateInfoModifications(device_info, modified_create_info);
+        std::vector<uint32_t> families;
+        ApplyReplayCreateInfoModifications(device_info, modified_create_info, families);
 
         const auto get_requirements =
             device_info->version_extension_info.SelectApiCallFlavor(VK_API_VERSION_1_3,

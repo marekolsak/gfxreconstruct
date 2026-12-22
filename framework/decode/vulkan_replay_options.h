@@ -155,6 +155,9 @@ struct VulkanReplayOptions : public ReplayOptions
     // Milliseconds to wait before first queue submit.
     uint32_t wait_before_first_submit{ 0 };
 
+    /// Assign a separate graphics queue to each compute-only queue for profiling.
+    bool remap_compute_on_gfx{ false };
+
     /// Wait for the GPU to become idle before each submit.
     bool idle_before_submit{ false };
 

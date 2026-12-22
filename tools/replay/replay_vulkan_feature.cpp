@@ -105,6 +105,7 @@ const char kSavePipelineCacheArgument[]             = "--save-pipeline-cache";
 const char kLoadPipelineCacheArgument[]             = "--load-pipeline-cache";
 const char kCreateNewPipelineCacheOption[]          = "--add-new-pipeline-caches";
 const char kDeduplicateDevice[]                     = "--deduplicate-device";
+const char kRemapComputeOnGfx[]                     = "--remap-compute-on-gfx";
 const char kIdleBeforeSubmit[]                      = "--idle-before-submit";
 const char kSerializeRenderPasses[]                 = "--serialize-render-passes";
 const char kScreenshotIgnoreFrameBoundaryArgument[] = "--screenshot-ignore-FrameBoundaryANDROID";
@@ -492,6 +493,7 @@ GetVulkanReplayOptions(const gfxrecon::util::ArgumentParser&           arg_parse
     replay_options.do_device_deduplication      = arg_parser.IsOptionSet(kDeduplicateDevice);
 
     GetWaitBeforeFirstSubmit(arg_parser, replay_options.wait_before_first_submit);
+    replay_options.remap_compute_on_gfx        = arg_parser.IsOptionSet(kRemapComputeOnGfx);
     replay_options.idle_before_submit          = arg_parser.IsOptionSet(kIdleBeforeSubmit);
     replay_options.serialize_render_passes     = arg_parser.IsOptionSet(kSerializeRenderPasses);
     replay_options.serialize_queue_submissions = arg_parser.IsOptionSet(kSerializeQueueSubmissions);
@@ -693,6 +695,10 @@ std::vector<util::FeatureOptionDesc> ReplayVulkanFeature::GetOptionDescs() const
                { "Create at most one VkDevice for each VkPhysicalDevice, for the RenderDoc", "and DXVK case." },
                false,
                kDeduplicateDevice },
+             { "",
+               { "Replay compute queues on distinct graphics queues.", "Requires --profile-cmdbuf." },
+               false,
+               kRemapComputeOnGfx },
              { "", { "Wait for the GPU to become idle before each submit." }, false, kIdleBeforeSubmit },
              { "",
                { "Serialize the render passes. Replay injects execution barriers before",

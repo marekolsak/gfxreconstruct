@@ -614,6 +614,7 @@ arguments:
 gfxrecon-replay         [-h | --help] [--version] [--cpu-mask <binary-mask>] [--gpu <index>]
                         [--pause-frame <N>] [--paused]
                         [--loop-frame <N>] [--loop-count <N>]
+                        [--profile-cmdbuf [--remap-compute-on-gfx]]
                         [--sync] [--screenshot-all]
                         [--screenshots <N1(-N2),...>] [--screenshot-format <format>]
                         [--screenshot-dir <dir>] [--screenshot-prefix <file-prefix>]
@@ -769,6 +770,9 @@ Optional arguments:
   --surface-index <N>   Restrict rendering to the Nth surface object created.
                         Used with captures that include multiple surfaces.  Default
                         is -1 (render to all surfaces).
+  --remap-compute-on-gfx
+                        Run compute queues on distinct graphics queues.
+                        Requires --profile-cmdbuf.
   --profile-cmdbuf      Print primary command buffer GPU times in microseconds.
   --sync                Synchronize after each queue submission with vkQueueWaitIdle.
   --remove-unsupported  Remove unsupported extensions and features from instance
@@ -986,6 +990,22 @@ or replay invalidates the profile and stops replay.
 Profiling rejects `--sync` and `--idle-before-submit`. Waiting for the GPU
 to become idle between submissions can deadlock replay if a pending wait
 depends on a timeline semaphore signal in a later submission.
+
+Use `--remap-compute-on-gfx` to run compute-only queues on the graphics
+family while preserving their capture IDs and compute classification in
+the report. Each queue gets a distinct index, including queues requested
+at device creation that receive no submissions. The graphics family must
+have enough queues for the combined request. The merged queues must use
+zero creation flags and no queue creation `pNext` chains.
+
+On RADV with support for emulated graphics queues, for example,
+
+```sh
+radv_emulate_gfx_queue_count=8 gfxrecon-replay --profile-cmdbuf --remap-compute-on-gfx capture.gfxr
+```
+
+These logical queues share a graphics engine. The resulting timings
+exclude the usual overlap between that engine and asynchronous compute.
 
 Use `--profile-cmdbuf` separately from `--dump-resources`,
 `--isolate-render-passes`, `--loop-frame`, and `--measurement-frame-range`
