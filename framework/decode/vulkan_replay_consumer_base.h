@@ -486,9 +486,8 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
     //! callbacks once all referencing tasks have finished.
     void ClearAsyncHandles(uint64_t async_task_id, const std::unordered_set<format::HandleId>& async_handles);
 
-    //! schedules deletion of already tracked handles
-    //! synchronizes all active async tasks referencing the handle and invokes the destroy function
-    void DestroyAsyncHandle(format::HandleId handle, std::function<void()> destroy_fn);
+    //! Wait for tasks using a tracked handle, then run the optional destruction callback.
+    void WaitForAsyncHandle(format::HandleId handle, std::function<void()> destroy_fn = {});
 
     //! return true if this handle is currently being tracked (was passed to 'TrackAsyncHandles' earlier)
     bool IsUsedByAsyncTask(format::HandleId handle) const;
@@ -2433,7 +2432,7 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
      *          (e.g., VkPipeline, VkPipelineLayout, VkRenderPass, VkShaderModule) tracked across replay.
      *
      * If the handle is referenced by active asynchronous tasks (e.g. concurrent pipeline compilation),
-     * destruction is deferred via DestroyAsyncHandle until all referencing tasks complete. Otherwise,
+     * destruction is deferred via WaitForAsyncHandle until all referencing tasks complete. Otherwise,
      * it is destroyed immediately.
      *
      * An optional PreDestroyHook can be provided to execute cleanup (such as destroying associated pipeline caches)

@@ -8793,6 +8793,8 @@ void VulkanReplayConsumerBase::OverrideDestroyPipelineCache(
         return;
     }
 
+    WaitForAsyncHandle(pipeline_cache_info->capture_id);
+
     // If pipeline cache must be saved to a file
     if (save_pipeline_caches_to_file || load_pipeline_caches_from_file)
     {
@@ -15232,7 +15234,12 @@ std::function<decode::handle_create_result_t<VkPipeline>()> VulkanReplayConsumer
     std::vector<format::HandleId> pipeline_ids(createInfoCount);
 
     // extract handle-dependencies and track those
-    auto                  handle_deps = graphics::vulkan_struct_extract_handle_ids(pCreateInfos);
+    auto handle_deps = graphics::vulkan_struct_extract_handle_ids(pCreateInfos);
+    if (pipeline_cache_info != nullptr)
+    {
+        handle_deps.insert(pipeline_cache_info->capture_id);
+    }
+
     std::function<void()> sync_fn;
     if (pPipelines != nullptr && createInfoCount > 0)
     {
@@ -15359,7 +15366,12 @@ std::function<handle_create_result_t<VkPipeline>()> VulkanReplayConsumerBase::As
     std::vector<format::HandleId> pipeline_ids(createInfoCount);
 
     // extract handle-dependencies and track those
-    auto                  handle_deps = graphics::vulkan_struct_extract_handle_ids(pCreateInfos);
+    auto handle_deps = graphics::vulkan_struct_extract_handle_ids(pCreateInfos);
+    if (pipeline_cache_info != nullptr)
+    {
+        handle_deps.insert(pipeline_cache_info->capture_id);
+    }
+
     std::function<void()> sync_fn;
     if (pPipelines != nullptr && createInfoCount > 0)
     {
@@ -15498,6 +15510,11 @@ std::function<handle_create_result_t<VkPipeline>()> VulkanReplayConsumerBase::As
     }
 
     auto handle_deps = graphics::vulkan_struct_extract_handle_ids(pCreateInfos);
+    if (pipeline_cache_info != nullptr)
+    {
+        handle_deps.insert(pipeline_cache_info->capture_id);
+    }
+
     handle_deps.insert(pipeline_ids.begin(), pipeline_ids.end());
     std::function<void()> sync_fn = [this, parent_id = pipeline_ids[0]]() {
         MapHandle<VulkanPipelineInfo>(parent_id, &VulkanObjectInfoTable::GetVkPipelineInfo);
@@ -15694,7 +15711,7 @@ void VulkanReplayConsumerBase::ClearAsyncHandles(uint64_t                       
     }
 }
 
-void VulkanReplayConsumerBase::DestroyAsyncHandle(format::HandleId handle, std::function<void()> destroy_fn)
+void VulkanReplayConsumerBase::WaitForAsyncHandle(format::HandleId handle, std::function<void()> destroy_fn)
 {
     auto it = async_tracked_handles_.find(handle);
 
@@ -15746,7 +15763,7 @@ void VulkanReplayConsumerBase::DestroyTrackedHandle(
         if (IsUsedByAsyncTask(object_info->capture_id))
         {
             auto capture_id = object_info->capture_id;
-            DestroyAsyncHandle(capture_id, [func, in_device, in_handle, in_pAllocator, pre_destroy_hook]() {
+            WaitForAsyncHandle(capture_id, [func, in_device, in_handle, in_pAllocator, pre_destroy_hook]() {
                 if constexpr (!std::is_same_v<PreDestroyHook, std::nullptr_t>)
                 {
                     pre_destroy_hook(in_handle);
