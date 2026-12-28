@@ -15576,6 +15576,13 @@ VulkanReplayConsumerBase::AsyncCreateShadersEXT(PFN_vkCreateShadersEXT          
                                                 StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator,
                                                 HandlePointerDecoder<VkShaderEXT>*                   pShaders)
 {
+    // Address replacement writes buffer references into temporary shader info
+    // objects that are moved into the object table as soon as the job is queued.
+    if (UseAddressReplacement(device_info))
+    {
+        return {};
+    }
+
     const VkShaderCreateInfoEXT* in_pCreateInfos = pCreateInfos->GetPointer();
     const VkAllocationCallbacks* in_pAllocator   = GetAllocationCallbacks(pAllocator);
     VkDevice                     device_handle   = device_info->handle;
@@ -15599,15 +15606,6 @@ VulkanReplayConsumerBase::AsyncCreateShadersEXT(PFN_vkCreateShadersEXT          
     }
     uint64_t async_task_id = TrackAsyncHandles(handle_deps, sync_fn);
 
-    // assemble array of info-structs
-    std::vector<VulkanShaderEXTInfo*> shader_ext_infos(pShaders->GetLength());
-    for (uint32_t i = 0; i < pShaders->GetLength(); ++i)
-    {
-        shader_ext_infos[i] = reinterpret_cast<VulkanShaderEXTInfo*>(pShaders->GetConsumerData(i));
-    }
-
-    const bool use_address_replacement = UseAddressReplacement(device_info);
-
     // define pipeline-creation task, assert object-lifetimes by copying/moving into closure
     auto task = [this,
                  device_handle,
@@ -15615,13 +15613,11 @@ VulkanReplayConsumerBase::AsyncCreateShadersEXT(PFN_vkCreateShadersEXT          
                  returnValue,
                  call_info,
                  in_pAllocator,
-                 use_address_replacement,
                  createInfoCount,
                  async_task_id,
                  create_info_data = std::move(create_info_data),
                  handle_deps      = std::move(handle_deps),
-                 shaders          = std::move(shaders),
-                 shader_ext_infos = std::move(shader_ext_infos)]() mutable -> handle_create_result_t<VkShaderEXT> {
+                 shaders          = std::move(shaders)]() mutable -> handle_create_result_t<VkShaderEXT> {
         std::vector<VkShaderEXT> out_shaders(createInfoCount);
         auto                     create_infos = reinterpret_cast<VkShaderCreateInfoEXT*>(create_info_data.data());
 
@@ -15635,19 +15631,6 @@ VulkanReplayConsumerBase::AsyncCreateShadersEXT(PFN_vkCreateShadersEXT          
         VkResult replay_result = func(device_handle, createInfoCount, create_infos, in_pAllocator, out_shaders.data());
         CheckResult("vkCreateShadersEXT", returnValue, replay_result, call_info);
         ClearRecaptureHandleIds();
-
-        if (replay_result == VK_SUCCESS && use_address_replacement)
-        {
-            for (uint32_t i = 0; i < createInfoCount; ++i)
-            {
-                if (create_infos[i].codeType == VK_SHADER_CODE_TYPE_SPIRV_EXT)
-                {
-                    graphics::vulkan_check_buffer_references(reinterpret_cast<const uint32_t*>(create_infos[i].pCode),
-                                                             create_infos[i].codeSize,
-                                                             shader_ext_infos[i]);
-                }
-            }
-        }
 
         // schedule dependency-clear on main-thread
         MainThreadQueue().post([this, async_task_id, handle_deps = std::move(handle_deps)] {
