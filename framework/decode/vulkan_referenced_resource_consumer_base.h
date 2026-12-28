@@ -159,6 +159,27 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkCreatePipelineBinariesKHR(const ApiCallInfo&               call_info,
                                              args::CreatePipelineBinariesKHR& args) override;
 
+    void Process_vkGetShaderInfoAMD(const ApiCallInfo&, args::GetShaderInfoAMD& args) override;
+    void Process_vkCompileDeferredNV(const ApiCallInfo&, args::CompileDeferredNV& args) override;
+    void Process_vkGetRayTracingShaderGroupHandlesNV(
+        const ApiCallInfo&, args::GetRayTracingShaderGroupHandlesNV& args) override;
+    void Process_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR(
+        const ApiCallInfo&, args::GetRayTracingCaptureReplayShaderGroupHandlesKHR& args) override;
+    void Process_vkGetRayTracingShaderGroupStackSizeKHR(
+        const ApiCallInfo&, args::GetRayTracingShaderGroupStackSizeKHR& args) override;
+    void Process_vkGetPipelineExecutablePropertiesKHR(
+        const ApiCallInfo&, args::GetPipelineExecutablePropertiesKHR& args) override;
+    void Process_vkGetPipelineExecutableStatisticsKHR(
+        const ApiCallInfo&, args::GetPipelineExecutableStatisticsKHR& args) override;
+    void Process_vkGetPipelineExecutableInternalRepresentationsKHR(
+        const ApiCallInfo&, args::GetPipelineExecutableInternalRepresentationsKHR& args) override;
+    void Process_vkGetGeneratedCommandsMemoryRequirementsNV(
+        const ApiCallInfo&, args::GetGeneratedCommandsMemoryRequirementsNV& args) override;
+    void Process_vkGetPipelineIndirectDeviceAddressNV(
+        const ApiCallInfo&, args::GetPipelineIndirectDeviceAddressNV& args) override;
+    void Process_vkReleaseCapturedPipelineDataKHR(
+        const ApiCallInfo&, args::ReleaseCapturedPipelineDataKHR& args) override;
+
     void
     Process_vkGetAccelerationStructureDeviceAddressKHR(const ApiCallInfo&                              call_info,
                                                        args::GetAccelerationStructureDeviceAddressKHR& args) override;

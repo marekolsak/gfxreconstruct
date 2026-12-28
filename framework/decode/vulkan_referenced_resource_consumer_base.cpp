@@ -989,6 +989,90 @@ void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(c
     }
 }
 
+void VulkanReferencedResourceConsumerBase::Process_vkGetShaderInfoAMD(
+    const ApiCallInfo&, args::GetShaderInfoAMD& args)
+{
+    table_.MarkResourceAsUsed(args.pipeline);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkCompileDeferredNV(
+    const ApiCallInfo&, args::CompileDeferredNV& args)
+{
+    table_.MarkResourceAsUsed(args.pipeline);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetRayTracingShaderGroupHandlesNV(
+    const ApiCallInfo&, args::GetRayTracingShaderGroupHandlesNV& args)
+{
+    table_.MarkResourceAsUsed(args.pipeline);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR(
+    const ApiCallInfo&, args::GetRayTracingCaptureReplayShaderGroupHandlesKHR& args)
+{
+    table_.MarkResourceAsUsed(args.pipeline);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetRayTracingShaderGroupStackSizeKHR(
+    const ApiCallInfo&, args::GetRayTracingShaderGroupStackSizeKHR& args)
+{
+    table_.MarkResourceAsUsed(args.pipeline);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineExecutablePropertiesKHR(
+    const ApiCallInfo&, args::GetPipelineExecutablePropertiesKHR& args)
+{
+    if (const auto* info = args.pPipelineInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineExecutableStatisticsKHR(
+    const ApiCallInfo&, args::GetPipelineExecutableStatisticsKHR& args)
+{
+    if (const auto* info = args.pExecutableInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineExecutableInternalRepresentationsKHR(
+    const ApiCallInfo&, args::GetPipelineExecutableInternalRepresentationsKHR& args)
+{
+    if (const auto* info = args.pExecutableInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetGeneratedCommandsMemoryRequirementsNV(
+    const ApiCallInfo&, args::GetGeneratedCommandsMemoryRequirementsNV& args)
+{
+    if (const auto* info = args.pInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineIndirectDeviceAddressNV(
+    const ApiCallInfo&, args::GetPipelineIndirectDeviceAddressNV& args)
+{
+    if (const auto* info = args.pInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkReleaseCapturedPipelineDataKHR(
+    const ApiCallInfo&, args::ReleaseCapturedPipelineDataKHR& args)
+{
+    if (const auto* info = args.pInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->pipeline);
+    }
+}
+
 void VulkanReferencedResourceConsumerBase::Process_vkGetAccelerationStructureDeviceAddressKHR(
     const ApiCallInfo& call_info, args::GetAccelerationStructureDeviceAddressKHR& args)
 {
