@@ -15047,6 +15047,15 @@ void VulkanReplayConsumerBase::OverrideDestroyShaderModule(
     DestroyTrackedHandle(func, device_info, shader_module_info, pAllocator);
 }
 
+void VulkanReplayConsumerBase::OverrideDestroyDescriptorSetLayout(
+    PFN_vkDestroyDescriptorSetLayout                           func,
+    const VulkanDeviceInfo*                                    device_info,
+    VulkanDescriptorSetLayoutInfo*                             layout_info,
+    const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator)
+{
+    DestroyTrackedHandle(func, device_info, layout_info, pAllocator);
+}
+
 VkResult VulkanReplayConsumerBase::OverrideGetPastPresentationTimingGOOGLE(
     PFN_vkGetPastPresentationTimingGOOGLE                         func,
     VkResult                                                      original_result,
@@ -15586,6 +15595,12 @@ VulkanReplayConsumerBase::AsyncCreateShadersEXT(PFN_vkCreateShadersEXT          
     const VkShaderCreateInfoEXT* in_pCreateInfos = pCreateInfos->GetPointer();
     const VkAllocationCallbacks* in_pAllocator   = GetAllocationCallbacks(pAllocator);
     VkDevice                     device_handle   = device_info->handle;
+
+    // Waiting for a layout's users requires a valid shader ID for the batch.
+    if (returnValue != VK_SUCCESS)
+    {
+        return {};
+    }
 
     // replace with deep-copy of create-info array
     const size_t         num_bytes = graphics::vulkan_struct_deep_copy(in_pCreateInfos, createInfoCount, nullptr);

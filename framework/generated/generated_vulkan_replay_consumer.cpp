@@ -1271,11 +1271,10 @@ void VulkanReplayConsumer::Process_vkDestroyDescriptorSetLayout(
     const ApiCallInfo&                          call_info,
     args::DestroyDescriptorSetLayout&           args)
 {
-    VkDevice in_device = MapHandle<VulkanDeviceInfo>(args.device, &CommonObjectInfoTable::GetVkDeviceInfo);
-    VkDescriptorSetLayout in_descriptorSetLayout = MapHandle<VulkanDescriptorSetLayoutInfo>(args.descriptorSetLayout, &CommonObjectInfoTable::GetVkDescriptorSetLayoutInfo);
-    const VkAllocationCallbacks* in_pAllocator = GetAllocationCallbacks(&args.pAllocator);
+    auto in_device = GetObjectInfoTable().GetVkDeviceInfo(args.device);
+    auto in_descriptorSetLayout = GetObjectInfoTable().GetVkDescriptorSetLayoutInfo(args.descriptorSetLayout);
 
-    GetDeviceTable(in_device)->DestroyDescriptorSetLayout(in_device, in_descriptorSetLayout, in_pAllocator);
+    OverrideDestroyDescriptorSetLayout(GetDeviceTable(in_device->handle)->DestroyDescriptorSetLayout, in_device, in_descriptorSetLayout, &args.pAllocator);
     RemoveHandle(args.descriptorSetLayout, &CommonObjectInfoTable::RemoveVkDescriptorSetLayoutInfo);
 }
 

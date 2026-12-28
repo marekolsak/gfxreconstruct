@@ -1724,6 +1724,12 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
                                      VulkanShaderModuleInfo*                                    shader_module_info,
                                      const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator);
 
+    void OverrideDestroyDescriptorSetLayout(
+        PFN_vkDestroyDescriptorSetLayout                           func,
+        const VulkanDeviceInfo*                                    device_info,
+        VulkanDescriptorSetLayoutInfo*                             layout_info,
+        const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator);
+
     VkResult OverrideCreateSamplerYcbcrConversion(
         PFN_vkCreateSamplerYcbcrConversion                                      func,
         VkResult                                                                result,

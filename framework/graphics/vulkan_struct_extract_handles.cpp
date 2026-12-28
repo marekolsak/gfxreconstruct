@@ -144,8 +144,21 @@ template <>
 std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
     const decode::StructPointerDecoder<decode::Decoded_VkShaderCreateInfoEXT>* create_infos)
 {
-    GFXRECON_UNREFERENCED_PARAMETER(create_infos);
-    return {};
+    if (create_infos == nullptr)
+    {
+        return {};
+    }
+
+    std::unordered_set<format::HandleId> handle_deps;
+    for (size_t i = 0; i < create_infos->GetLength(); ++i)
+    {
+        const auto& layouts = create_infos->GetMetaStructPointer()[i].pSetLayouts;
+        for (size_t j = 0; j < layouts.GetLength(); ++j)
+        {
+            handle_deps.insert(layouts.GetPointer()[j]);
+        }
+    }
+    return handle_deps;
 }
 
 GFXRECON_END_NAMESPACE(graphics)

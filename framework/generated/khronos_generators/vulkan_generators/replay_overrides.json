@@ -155,6 +155,7 @@
     "vkUpdateDescriptorSets": "OverrideUpdateDescriptorSets",
     "vkCreateGraphicsPipelines": "OverrideCreateGraphicsPipelines",
     "vkCreateComputePipelines": "OverrideCreateComputePipelines",
+    "vkDestroyDescriptorSetLayout": "OverrideDestroyDescriptorSetLayout",
     "vkDestroyShaderModule": "OverrideDestroyShaderModule",
     "vkDestroyPipeline": "OverrideDestroyPipeline",
     "vkDestroyPipelineLayout": "OverrideDestroyPipelineLayout",
