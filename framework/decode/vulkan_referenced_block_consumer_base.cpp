@@ -30,6 +30,24 @@ VulkanReferencedBlockConsumerBase::VulkanReferencedBlockConsumerBase(
     unreferenced_ids_(std::move(unreferenced_ids))
 {}
 
+void VulkanReferencedBlockConsumerBase::Process_vkCreateShaderModule(
+    const ApiCallInfo& call_info, args::CreateShaderModule& args)
+{
+    if (!args.pShaderModule.GetSpan().empty() && check_handle_id_unused(args.pShaderModule.GetSpan().front()))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkDestroyShaderModule(
+    const ApiCallInfo& call_info, args::DestroyShaderModule& args)
+{
+    if (check_handle_id_unused(args.shaderModule))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
 void VulkanReferencedBlockConsumerBase::Process_vkCreateRayTracingPipelinesNV(
     const ApiCallInfo& call_info, args::CreateRayTracingPipelinesNV& args)
 {
@@ -43,7 +61,8 @@ void VulkanReferencedBlockConsumerBase::Process_vkDebugMarkerSetObjectNameEXT(
     const ApiCallInfo& call_info, args::DebugMarkerSetObjectNameEXT& args)
 {
     if (const auto* info = args.pNameInfo.GetMetaStructPointer(); info != nullptr &&
-        info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT &&
+        (info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT ||
+         info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_SHADER_MODULE_EXT) &&
         check_handle_id_unused(info->object))
     {
         set_block_index_unused(call_info.index);
@@ -54,7 +73,8 @@ void VulkanReferencedBlockConsumerBase::Process_vkDebugMarkerSetObjectTagEXT(
     const ApiCallInfo& call_info, args::DebugMarkerSetObjectTagEXT& args)
 {
     if (const auto* info = args.pTagInfo.GetMetaStructPointer(); info != nullptr &&
-        info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT &&
+        (info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT ||
+         info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_SHADER_MODULE_EXT) &&
         check_handle_id_unused(info->object))
     {
         set_block_index_unused(call_info.index);
@@ -65,7 +85,7 @@ void VulkanReferencedBlockConsumerBase::CheckPrivateData(const ApiCallInfo& call
                                                          VkObjectType       type,
                                                          format::HandleId   id)
 {
-    if (type == VK_OBJECT_TYPE_PIPELINE && check_handle_id_unused(id))
+    if ((type == VK_OBJECT_TYPE_PIPELINE || type == VK_OBJECT_TYPE_SHADER_MODULE) && check_handle_id_unused(id))
     {
         set_block_index_unused(call_info.index);
     }

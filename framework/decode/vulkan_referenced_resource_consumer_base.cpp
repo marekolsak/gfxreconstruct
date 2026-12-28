@@ -968,10 +968,33 @@ namespace
 {
 using Handles = std::vector<format::HandleId>;
 
+void AddStages(Handles& inputs, const StructPointerDecoder<Decoded_VkPipelineShaderStageCreateInfo>* stages)
+{
+    if (stages != nullptr)
+    {
+        for (const auto& stage : stages->GetMetaStructSpan())
+        {
+            inputs.push_back(stage.module);
+        }
+    }
+}
+
 template <typename Info>
 void AddPipelineInputs(Handles& inputs, const Info& info)
 {
     inputs.push_back(info.basePipelineHandle);
+    if constexpr (std::is_same_v<Info, Decoded_VkComputePipelineCreateInfo>)
+    {
+        if (info.stage != nullptr)
+        {
+            inputs.push_back(info.stage->module);
+        }
+    }
+    else
+    {
+        AddStages(inputs, info.pStages);
+    }
+
     const Decoded_VkPipelineLibraryCreateInfoKHR* libraries = nullptr;
     if constexpr (std::is_same_v<Info, Decoded_VkGraphicsPipelineCreateInfo>)
     {
@@ -980,6 +1003,13 @@ void AddPipelineInputs(Handles& inputs, const Info& info)
         {
             const auto pipelines = groups->pPipelines.GetSpan();
             inputs.insert(inputs.end(), pipelines.begin(), pipelines.end());
+            if (groups->pGroups != nullptr)
+            {
+                for (const auto& group : groups->pGroups->GetMetaStructSpan())
+                {
+                    AddStages(inputs, group.pStages);
+                }
+            }
         }
     }
     else if constexpr (std::is_same_v<Info, Decoded_VkRayTracingPipelineCreateInfoKHR>)
@@ -1046,6 +1076,15 @@ void KeepPipelineInputs(ReferencedResourceTable& table, const Decoded_VkPipeline
 }
 } // namespace
 
+void VulkanReferencedResourceConsumerBase::Process_vkCreateShaderModule(
+    const ApiCallInfo&, args::CreateShaderModule& args)
+{
+    if (args.result == VK_SUCCESS && !args.pShaderModule.GetSpan().empty())
+    {
+        table_.AddResource(args.pShaderModule.GetSpan().front());
+    }
+}
+
 void VulkanReferencedResourceConsumerBase::Process_vkCreateGraphicsPipelines(
     const ApiCallInfo&, args::CreateGraphicsPipelines& args)
 {
@@ -1095,6 +1134,22 @@ void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineIndirectMemoryRe
     if (const auto* info = args.pCreateInfo.GetMetaStructPointer())
     {
         table_.MarkResourceAsUsed(info->basePipelineHandle);
+        if (info->stage != nullptr)
+        {
+            table_.MarkResourceAsUsed(info->stage->module);
+        }
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkCreateDataGraphPipelinesARM(
+    const ApiCallInfo&, args::CreateDataGraphPipelinesARM& args)
+{
+    for (const auto& info : args.pCreateInfos.GetMetaStructSpan())
+    {
+        if (const auto* shader = GetPNextMetaStruct<Decoded_VkDataGraphPipelineShaderModuleCreateInfoARM>(info.pNext))
+        {
+            table_.MarkResourceAsUsed(shader->module);
+        }
     }
 }
 
@@ -1130,6 +1185,12 @@ void VulkanReferencedResourceConsumerBase::Process_vkGetGeneratedCommandsMemoryR
             table_.MarkResourceAsUsed(pipeline->pipeline);
         }
     }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetShaderModuleIdentifierEXT(
+    const ApiCallInfo&, args::GetShaderModuleIdentifierEXT& args)
+{
+    table_.MarkResourceAsUsed(args.shaderModule);
 }
 
 void VulkanReferencedResourceConsumerBase::Process_vkGetShaderInfoAMD(

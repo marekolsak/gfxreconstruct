@@ -149,6 +149,7 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkGetBufferDeviceAddressEXT(const ApiCallInfo&               call_info,
                                              args::GetBufferDeviceAddressEXT& args) override;
 
+    void Process_vkCreateShaderModule(const ApiCallInfo&, args::CreateShaderModule& args) override;
     void Process_vkCreateGraphicsPipelines(const ApiCallInfo&, args::CreateGraphicsPipelines& args) override;
     void Process_vkCreateComputePipelines(const ApiCallInfo&, args::CreateComputePipelines& args) override;
     void Process_vkCreateRayTracingPipelinesKHR(const ApiCallInfo&, args::CreateRayTracingPipelinesKHR& args) override;
@@ -157,12 +158,14 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkGetPipelineKeyKHR(const ApiCallInfo&, args::GetPipelineKeyKHR& args) override;
     void Process_vkGetPipelineIndirectMemoryRequirementsNV(
         const ApiCallInfo&, args::GetPipelineIndirectMemoryRequirementsNV& args) override;
+    void Process_vkCreateDataGraphPipelinesARM(const ApiCallInfo&, args::CreateDataGraphPipelinesARM& args) override;
     void Process_vkCreateIndirectExecutionSetEXT(
         const ApiCallInfo&, args::CreateIndirectExecutionSetEXT& args) override;
     void Process_vkUpdateIndirectExecutionSetPipelineEXT(
         const ApiCallInfo&, args::UpdateIndirectExecutionSetPipelineEXT& args) override;
     void Process_vkGetGeneratedCommandsMemoryRequirementsEXT(
         const ApiCallInfo&, args::GetGeneratedCommandsMemoryRequirementsEXT& args) override;
+    void Process_vkGetShaderModuleIdentifierEXT(const ApiCallInfo&, args::GetShaderModuleIdentifierEXT& args) override;
     void Process_vkGetShaderInfoAMD(const ApiCallInfo&, args::GetShaderInfoAMD& args) override;
     void Process_vkCompileDeferredNV(const ApiCallInfo&, args::CompileDeferredNV& args) override;
     void Process_vkGetRayTracingShaderGroupHandlesNV(
