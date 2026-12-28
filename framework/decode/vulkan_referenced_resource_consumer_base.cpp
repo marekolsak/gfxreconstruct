@@ -1016,14 +1016,7 @@ void RecordPipelines(ReferencedResourceTable& table, Args& args, bool deferred =
         }
         return;
     }
-    for (auto output : outputs)
-    {
-        table.AddResource(output);
-        for (auto input : inputs)
-        {
-            table.AddResource(output, input);
-        }
-    }
+    table.AddCreationBatch(outputs, inputs);
 }
 
 // Binary and key queries can embed a complete pipeline create info in pNext.

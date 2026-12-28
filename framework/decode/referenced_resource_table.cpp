@@ -87,6 +87,27 @@ void ReferencedResourceTable::AddResource(size_t                  parent_id_coun
     }
 }
 
+void ReferencedResourceTable::AddCreationBatch(std::span<const format::HandleId> outputs,
+                                               std::span<const format::HandleId> inputs)
+{
+    // Link siblings through the first output to keep storage linear in the batch size.
+    // Only GetReferencedHandleIds follows these edges, with a visited set.
+    GFXRECON_ASSERT(!outputs.empty());
+    const auto first = outputs.front();
+    AddResource(first);
+    auto& dependencies = resources_.at(first)->dependencies;
+    for (const auto id : outputs.subspan(1))
+    {
+        AddResource(id);
+        resources_.at(id)->dependencies.push_back(first);
+        dependencies.push_back(id);
+    }
+    for (const auto id : inputs)
+    {
+        AddResource(first, id);
+    }
+}
+
 void ReferencedResourceTable::AddResourceToContainer(format::HandleId container_id,
                                                      format::HandleId resource_id,
                                                      uint32_t         binding,
@@ -477,6 +498,13 @@ void ReferencedResourceTable::GetReferencedHandleIds(std::unordered_set<format::
 
         if (referenced.insert(handle_id).second && resource_info != nullptr)
         {
+            for (const auto id : resource_info->dependencies)
+            {
+                if (auto it = resources_.find(id); it != resources_.end())
+                {
+                    pending.emplace_back(id, it->second.get());
+                }
+            }
             for (const auto& [child_id, child_info] : resource_info->child_infos)
             {
                 // The table owns every resource, so the pointer outlives the lock.

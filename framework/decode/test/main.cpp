@@ -484,6 +484,33 @@ TEST_CASE("ReferencedResourceTable processes executed secondary command buffers"
     }
 }
 
+TEST_CASE("Pipeline creation dependencies only keep the calls needed by live outputs", "[optimize]")
+{
+    using gfxrecon::format::HandleId;
+    gfxrecon::decode::ReferencedResourceTable table;
+    constexpr HandleId shader = 1, unused_shader = 2, library = 3, unused = 4, sibling = 5, bound = 6;
+    table.AddResource(shader);
+    table.AddResource(unused_shader);
+    const HandleId library_outputs[] = { library };
+    const HandleId library_inputs[]  = { shader };
+    const HandleId unused_outputs[]  = { unused };
+    const HandleId unused_inputs[]   = { library, unused_shader };
+    const HandleId batch[]           = { sibling, bound };
+    table.AddCreationBatch(library_outputs, library_inputs);
+    table.AddCreationBatch(unused_outputs, unused_inputs);
+    table.AddCreationBatch(batch, library_outputs);
+
+    SECTION("a submitted pipeline keeps its siblings and their transitive dependencies")
+    {
+        table.AddUser(7, 8);
+        table.AddResourceToUser(8, bound);
+        table.ProcessUserSubmission(8);
+        std::unordered_set<HandleId> dead;
+        table.GetReferencedHandleIds(nullptr, &dead);
+        REQUIRE(dead == std::unordered_set<HandleId>{ unused, unused_shader });
+    }
+}
+
 TEST_CASE("ReferencedResourceTable classifies child resources by their parents", "[optimize]")
 {
     using gfxrecon::decode::ReferencedResourceTable;
@@ -496,7 +523,7 @@ TEST_CASE("ReferencedResourceTable classifies child resources by their parents",
     constexpr HandleId kNested  = 5;
     constexpr HandleId kOther   = 6;
 
-    // Pipeline libraries are children of the pipeline that links them.
+    // Ordinary resource relationships can also propagate usage from child to parent.
     ReferencedResourceTable table;
     table.AddUser(kPool, kCmd);
     table.AddResource(kNested);

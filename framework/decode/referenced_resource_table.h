@@ -28,8 +28,10 @@
 #include "vulkan/vulkan.h"
 
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
@@ -42,6 +44,9 @@ class ReferencedResourceTable
     void AddResource(format::HandleId parent_id, format::HandleId resource_id, bool add_children = false);
 
     void AddResource(size_t parent_id_count, const format::HandleId* parent_ids, format::HandleId resource_id);
+
+    // Outputs must be nonempty and contain only valid IDs.
+    void AddCreationBatch(std::span<const format::HandleId> outputs, std::span<const format::HandleId> inputs);
 
     void AddResourceToContainer(format::HandleId container_id,
                                 format::HandleId resource_id,
@@ -94,6 +99,7 @@ class ReferencedResourceTable
     {
         bool                                                              used{ false };
         std::unordered_map<format::HandleId, std::weak_ptr<ResourceInfo>> child_infos;
+        std::vector<format::HandleId>                                     dependencies;
     };
 
     // Track the referenced/used state of a resource container (descriptor set).
