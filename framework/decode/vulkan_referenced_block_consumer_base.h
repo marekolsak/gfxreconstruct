@@ -43,6 +43,7 @@ class VulkanReferencedBlockConsumerBase : public VulkanConsumer
 
     const std::unordered_set<uint64_t>& GetUnreferencedBlocks() const { return unreferenced_blocks_; }
 
+    void Process_vkCreateRayTracingPipelinesNV(const ApiCallInfo&, args::CreateRayTracingPipelinesNV& args) override;
     void Process_vkDebugMarkerSetObjectNameEXT(const ApiCallInfo&, args::DebugMarkerSetObjectNameEXT& args) override;
     void Process_vkDebugMarkerSetObjectTagEXT(const ApiCallInfo&, args::DebugMarkerSetObjectTagEXT& args) override;
     void Process_vkSetPrivateData(const ApiCallInfo&, args::SetPrivateData& args) override;

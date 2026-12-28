@@ -30,6 +30,15 @@ VulkanReferencedBlockConsumerBase::VulkanReferencedBlockConsumerBase(
     unreferenced_ids_(std::move(unreferenced_ids))
 {}
 
+void VulkanReferencedBlockConsumerBase::Process_vkCreateRayTracingPipelinesNV(
+    const ApiCallInfo& call_info, args::CreateRayTracingPipelinesNV& args)
+{
+    if (AllPipelinesUnused(args.pPipelines.GetSpan()))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
 void VulkanReferencedBlockConsumerBase::Process_vkDebugMarkerSetObjectNameEXT(
     const ApiCallInfo& call_info, args::DebugMarkerSetObjectNameEXT& args)
 {

@@ -1064,6 +1064,12 @@ void VulkanReferencedResourceConsumerBase::Process_vkCreateRayTracingPipelinesKH
     RecordPipelines(table_, args, args.deferredOperation != format::kNullHandleId);
 }
 
+void VulkanReferencedResourceConsumerBase::Process_vkCreateRayTracingPipelinesNV(
+    const ApiCallInfo&, args::CreateRayTracingPipelinesNV& args)
+{
+    RecordPipelines(table_, args);
+}
+
 void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(
     const ApiCallInfo&, args::CreatePipelineBinariesKHR& args)
 {
