@@ -1730,6 +1730,12 @@ class VulkanReplayConsumerBase : public VulkanConsumer, public AnnotationHandler
         VulkanDescriptorSetLayoutInfo*                             layout_info,
         const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator);
 
+    void OverrideDestroyPipelineBinaryKHR(
+        PFN_vkDestroyPipelineBinaryKHR                             func,
+        const VulkanDeviceInfo*                                    device_info,
+        VulkanPipelineBinaryKHRInfo*                               binary_info,
+        const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator);
+
     VkResult OverrideCreateSamplerYcbcrConversion(
         PFN_vkCreateSamplerYcbcrConversion                                      func,
         VkResult                                                                result,

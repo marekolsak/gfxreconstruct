@@ -157,6 +157,7 @@
     "vkCreateComputePipelines": "OverrideCreateComputePipelines",
     "vkDestroyDescriptorSetLayout": "OverrideDestroyDescriptorSetLayout",
     "vkDestroyShaderModule": "OverrideDestroyShaderModule",
+    "vkDestroyPipelineBinaryKHR": "OverrideDestroyPipelineBinaryKHR",
     "vkDestroyPipeline": "OverrideDestroyPipeline",
     "vkDestroyPipelineLayout": "OverrideDestroyPipelineLayout",
     "vkDestroyRenderPass": "OverrideDestroyRenderPass",

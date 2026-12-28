@@ -5797,11 +5797,10 @@ void VulkanReplayConsumer::Process_vkDestroyPipelineBinaryKHR(
     const ApiCallInfo&                          call_info,
     args::DestroyPipelineBinaryKHR&             args)
 {
-    VkDevice in_device = MapHandle<VulkanDeviceInfo>(args.device, &CommonObjectInfoTable::GetVkDeviceInfo);
-    VkPipelineBinaryKHR in_pipelineBinary = MapHandle<VulkanPipelineBinaryKHRInfo>(args.pipelineBinary, &CommonObjectInfoTable::GetVkPipelineBinaryKHRInfo);
-    const VkAllocationCallbacks* in_pAllocator = GetAllocationCallbacks(&args.pAllocator);
+    auto in_device = GetObjectInfoTable().GetVkDeviceInfo(args.device);
+    auto in_pipelineBinary = GetObjectInfoTable().GetVkPipelineBinaryKHRInfo(args.pipelineBinary);
 
-    GetDeviceTable(in_device)->DestroyPipelineBinaryKHR(in_device, in_pipelineBinary, in_pAllocator);
+    OverrideDestroyPipelineBinaryKHR(GetDeviceTable(in_device->handle)->DestroyPipelineBinaryKHR, in_device, in_pipelineBinary, &args.pAllocator);
     RemoveHandle(args.pipelineBinary, &CommonObjectInfoTable::RemoveVkPipelineBinaryKHRInfo);
 }
 

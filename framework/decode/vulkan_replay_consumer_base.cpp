@@ -15056,6 +15056,15 @@ void VulkanReplayConsumerBase::OverrideDestroyDescriptorSetLayout(
     DestroyTrackedHandle(func, device_info, layout_info, pAllocator);
 }
 
+void VulkanReplayConsumerBase::OverrideDestroyPipelineBinaryKHR(
+    PFN_vkDestroyPipelineBinaryKHR                             func,
+    const VulkanDeviceInfo*                                    device_info,
+    VulkanPipelineBinaryKHRInfo*                               binary_info,
+    const StructPointerDecoder<Decoded_VkAllocationCallbacks>* pAllocator)
+{
+    DestroyTrackedHandle(func, device_info, binary_info, pAllocator);
+}
+
 VkResult VulkanReplayConsumerBase::OverrideGetPastPresentationTimingGOOGLE(
     PFN_vkGetPastPresentationTimingGOOGLE                         func,
     VkResult                                                      original_result,

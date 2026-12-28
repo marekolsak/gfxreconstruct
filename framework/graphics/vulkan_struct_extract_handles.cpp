@@ -27,6 +27,17 @@
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(graphics)
 
+static void ExtractPipelineBinaries(const decode::PNextNode*              pnext,
+                                    std::unordered_set<format::HandleId>& handle_deps)
+{
+    const auto* binary_info = decode::GetPNextMetaStruct<decode::Decoded_VkPipelineBinaryInfoKHR>(pnext);
+    if (binary_info != nullptr)
+    {
+        const auto binaries = binary_info->pPipelineBinaries.GetSpan();
+        handle_deps.insert(binaries.begin(), binaries.end());
+    }
+}
+
 template <>
 std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
     const decode::StructPointerDecoder<decode::Decoded_VkGraphicsPipelineCreateInfo>* create_infos)
@@ -42,6 +53,7 @@ std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
     for (uint32_t i = 0; i < count; ++i)
     {
         const auto& create_info_meta = create_infos->GetMetaStructPointer()[i];
+        ExtractPipelineBinaries(create_info_meta.pNext, handle_deps);
         handle_deps.insert(create_info_meta.layout);
         handle_deps.insert(create_info_meta.renderPass);
         handle_deps.insert(create_info_meta.basePipelineHandle);
@@ -78,6 +90,7 @@ std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
     for (uint32_t i = 0; i < count; ++i)
     {
         const auto& create_info_meta = create_infos->GetMetaStructPointer()[i];
+        ExtractPipelineBinaries(create_info_meta.pNext, handle_deps);
         handle_deps.insert(create_info_meta.layout);
         handle_deps.insert(create_info_meta.basePipelineHandle);
 
@@ -102,6 +115,7 @@ std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
     for (size_t i = 0; i < create_infos->GetLength(); ++i)
     {
         const auto& create_info_meta = create_infos->GetMetaStructPointer()[i];
+        ExtractPipelineBinaries(create_info_meta.pNext, handle_deps);
         handle_deps.insert(create_info_meta.layout);
         handle_deps.insert(create_info_meta.basePipelineHandle);
 
