@@ -997,7 +997,7 @@ void AddPipelineInputs(Handles& inputs, const Info& info)
 }
 
 template <typename Args>
-void RecordPipelines(ReferencedResourceTable& table, Args& args)
+void RecordPipelines(ReferencedResourceTable& table, Args& args, bool deferred = false)
 {
     Handles inputs;
     for (const auto& info : args.pCreateInfos.GetMetaStructSpan())
@@ -1005,7 +1005,18 @@ void RecordPipelines(ReferencedResourceTable& table, Args& args)
         AddPipelineInputs(inputs, info);
     }
 
-    for (auto output : args.pPipelines.GetSpan())
+    // Keep deferred operations and partially successful batches intact, including all inputs.
+    const auto outputs = args.pPipelines.GetSpan();
+    if (deferred || args.result != VK_SUCCESS || outputs.empty() || outputs.size() != args.createInfoCount ||
+        std::ranges::find(outputs, format::kNullHandleId) != outputs.end())
+    {
+        for (auto id : inputs)
+        {
+            table.MarkResourceAsUsed(id);
+        }
+        return;
+    }
+    for (auto output : outputs)
     {
         table.AddResource(output);
         for (auto input : inputs)
@@ -1057,7 +1068,7 @@ void VulkanReferencedResourceConsumerBase::Process_vkCreateComputePipelines(
 void VulkanReferencedResourceConsumerBase::Process_vkCreateRayTracingPipelinesKHR(
     const ApiCallInfo&, args::CreateRayTracingPipelinesKHR& args)
 {
-    RecordPipelines(table_, args);
+    RecordPipelines(table_, args, args.deferredOperation != format::kNullHandleId);
 }
 
 void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(

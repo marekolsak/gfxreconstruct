@@ -26,6 +26,7 @@
 #include "generated/generated_vulkan_consumer.h"
 #include <unordered_set>
 #include <algorithm>
+#include <span>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
@@ -71,11 +72,10 @@ class VulkanReferencedBlockConsumerBase : public VulkanConsumer
     // check if a handle_id is not used throughout the entire capture
     bool check_handle_id_unused(format::HandleId handle_id) const { return unreferenced_ids_.contains(handle_id); }
 
-    // check for an array of handle_ids, if all of them are not used throughout the entire capture
-    bool check_handle_ids_unused(const format::HandleId* handle_ids, uint32_t num_handle_ids) const
+    bool AllPipelinesUnused(std::span<const format::HandleId> pipelines) const
     {
-        return std::all_of(handle_ids, handle_ids + num_handle_ids, [this](const format::HandleId handle_id) {
-            return unreferenced_ids_.contains(handle_id);
+        return !pipelines.empty() && std::ranges::all_of(pipelines, [this](format::HandleId id) {
+            return check_handle_id_unused(id);
         });
     }
 

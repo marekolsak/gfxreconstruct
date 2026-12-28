@@ -89,7 +89,7 @@ void VulkanReferencedBlockConsumerBase::Process_vkGetPrivateDataEXT(
 void VulkanReferencedBlockConsumerBase::Process_vkCreateGraphicsPipelines(const ApiCallInfo&             call_info,
                                                                           args::CreateGraphicsPipelines& args)
 {
-    if (check_handle_ids_unused(args.pPipelines.GetPointer(), args.createInfoCount))
+    if (AllPipelinesUnused(args.pPipelines.GetSpan()))
     {
         set_block_index_unused(call_info.index);
     }
@@ -98,7 +98,7 @@ void VulkanReferencedBlockConsumerBase::Process_vkCreateGraphicsPipelines(const 
 void VulkanReferencedBlockConsumerBase::Process_vkCreateComputePipelines(const ApiCallInfo&            call_info,
                                                                          args::CreateComputePipelines& args)
 {
-    if (check_handle_ids_unused(args.pPipelines.GetPointer(), args.createInfoCount))
+    if (AllPipelinesUnused(args.pPipelines.GetSpan()))
     {
         set_block_index_unused(call_info.index);
     }
@@ -107,7 +107,7 @@ void VulkanReferencedBlockConsumerBase::Process_vkCreateComputePipelines(const A
 void VulkanReferencedBlockConsumerBase::Process_vkCreateRayTracingPipelinesKHR(const ApiCallInfo& call_info,
                                                                                args::CreateRayTracingPipelinesKHR& args)
 {
-    if (check_handle_ids_unused(args.pPipelines.GetPointer(), args.createInfoCount))
+    if (AllPipelinesUnused(args.pPipelines.GetSpan()))
     {
         set_block_index_unused(call_info.index);
     }
