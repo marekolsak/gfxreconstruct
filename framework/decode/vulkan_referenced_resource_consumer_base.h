@@ -149,16 +149,13 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkGetBufferDeviceAddressEXT(const ApiCallInfo&               call_info,
                                              args::GetBufferDeviceAddressEXT& args) override;
 
-    void Process_vkCreateGraphicsPipelines(const ApiCallInfo& call_info, args::CreateGraphicsPipelines& args) override;
-
-    void Process_vkCreateComputePipelines(const ApiCallInfo& call_info, args::CreateComputePipelines& args) override;
-
-    void Process_vkCreateRayTracingPipelinesKHR(const ApiCallInfo&                  call_info,
-                                                args::CreateRayTracingPipelinesKHR& args) override;
-
-    void Process_vkCreatePipelineBinariesKHR(const ApiCallInfo&               call_info,
-                                             args::CreatePipelineBinariesKHR& args) override;
-
+    void Process_vkCreateGraphicsPipelines(const ApiCallInfo&, args::CreateGraphicsPipelines& args) override;
+    void Process_vkCreateComputePipelines(const ApiCallInfo&, args::CreateComputePipelines& args) override;
+    void Process_vkCreateRayTracingPipelinesKHR(const ApiCallInfo&, args::CreateRayTracingPipelinesKHR& args) override;
+    void Process_vkCreatePipelineBinariesKHR(const ApiCallInfo&, args::CreatePipelineBinariesKHR& args) override;
+    void Process_vkGetPipelineKeyKHR(const ApiCallInfo&, args::GetPipelineKeyKHR& args) override;
+    void Process_vkGetPipelineIndirectMemoryRequirementsNV(
+        const ApiCallInfo&, args::GetPipelineIndirectMemoryRequirementsNV& args) override;
     void Process_vkCreateIndirectExecutionSetEXT(
         const ApiCallInfo&, args::CreateIndirectExecutionSetEXT& args) override;
     void Process_vkUpdateIndirectExecutionSetPipelineEXT(
@@ -298,54 +295,6 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
                 {
                     table_.ProcessUserSubmission(command_buffers[j].commandBuffer);
                 }
-            }
-        }
-    }
-
-    template <typename T>
-    void Process_vkCreatePipelines(uint32_t                                createInfoCount,
-                                   StructPointerDecoder<T>*                pCreateInfos,
-                                   const HandlePointerDecoder<VkPipeline>* pPipelines)
-    {
-        static_assert(std::is_same_v<T, Decoded_VkGraphicsPipelineCreateInfo> ||
-                      std::is_same_v<T, Decoded_VkComputePipelineCreateInfo> ||
-                      std::is_same_v<T, Decoded_VkRayTracingPipelineCreateInfoKHR>);
-
-        // Base pipelines and libraries that the create infos name.
-        std::vector<format::HandleId> named_ids;
-
-        const auto add_libraries = [&named_ids](const Decoded_VkPipelineLibraryCreateInfoKHR* library_info) {
-            if (library_info != nullptr)
-            {
-                const format::HandleId* library_ids = library_info->pLibraries.GetPointer();
-                named_ids.insert(named_ids.end(), library_ids, library_ids + library_info->pLibraries.GetLength());
-            }
-        };
-
-        for (uint32_t i = 0; i < createInfoCount; ++i)
-        {
-            table_.AddResource(pPipelines->GetPointer()[i]);
-
-            const auto* meta_create_info = pCreateInfos->GetMetaStructPointer() + i;
-            named_ids.push_back(meta_create_info->basePipelineHandle);
-            add_libraries(GetPNextMetaStruct<Decoded_VkPipelineLibraryCreateInfoKHR>(meta_create_info->pNext));
-
-            if constexpr (std::is_same_v<T, Decoded_VkRayTracingPipelineCreateInfoKHR>)
-            {
-                if (meta_create_info->pLibraryInfo != nullptr)
-                {
-                    add_libraries(meta_create_info->pLibraryInfo->GetMetaStructPointer());
-                }
-            }
-        }
-
-        // The call is kept whole when one of its pipelines is used, so every handle it names is a child of
-        // every pipeline it creates.
-        for (uint32_t i = 0; i < createInfoCount; ++i)
-        {
-            for (const format::HandleId named_id : named_ids)
-            {
-                table_.AddResource(pPipelines->GetPointer()[i], named_id);
             }
         }
     }

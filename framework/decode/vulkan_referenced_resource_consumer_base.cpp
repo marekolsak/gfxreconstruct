@@ -24,6 +24,10 @@
 #include "decode/vulkan_referenced_resource_consumer_base.h"
 #include "util/logging.h"
 
+#include <algorithm>
+#include <type_traits>
+#include <vector>
+
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
 
@@ -960,32 +964,127 @@ void VulkanReferencedResourceConsumerBase::Process_vkGetBufferDeviceAddressEXT(c
     Process_vkGetBufferDeviceAddress(call_info, args.result, args.device, &args.pInfo);
 }
 
-void VulkanReferencedResourceConsumerBase::Process_vkCreateGraphicsPipelines(const ApiCallInfo&             call_info,
-                                                                             args::CreateGraphicsPipelines& args)
+namespace
 {
-    Process_vkCreatePipelines(args.createInfoCount, &args.pCreateInfos, &args.pPipelines);
+using Handles = std::vector<format::HandleId>;
+
+template <typename Info>
+void AddPipelineInputs(Handles& inputs, const Info& info)
+{
+    inputs.push_back(info.basePipelineHandle);
+    const Decoded_VkPipelineLibraryCreateInfoKHR* libraries = nullptr;
+    if constexpr (std::is_same_v<Info, Decoded_VkGraphicsPipelineCreateInfo>)
+    {
+        libraries = GetPNextMetaStruct<Decoded_VkPipelineLibraryCreateInfoKHR>(info.pNext);
+        if (const auto* groups = GetPNextMetaStruct<Decoded_VkGraphicsPipelineShaderGroupsCreateInfoNV>(info.pNext))
+        {
+            const auto pipelines = groups->pPipelines.GetSpan();
+            inputs.insert(inputs.end(), pipelines.begin(), pipelines.end());
+        }
+    }
+    else if constexpr (std::is_same_v<Info, Decoded_VkRayTracingPipelineCreateInfoKHR>)
+    {
+        if (info.pLibraryInfo != nullptr)
+        {
+            libraries = info.pLibraryInfo->GetMetaStructPointer();
+        }
+    }
+    if (libraries != nullptr)
+    {
+        const auto ids = libraries->pLibraries.GetSpan();
+        inputs.insert(inputs.end(), ids.begin(), ids.end());
+    }
 }
 
-void VulkanReferencedResourceConsumerBase::Process_vkCreateComputePipelines(const ApiCallInfo&            call_info,
-                                                                            args::CreateComputePipelines& args)
-
+template <typename Args>
+void RecordPipelines(ReferencedResourceTable& table, Args& args)
 {
-    Process_vkCreatePipelines(args.createInfoCount, &args.pCreateInfos, &args.pPipelines);
+    Handles inputs;
+    for (const auto& info : args.pCreateInfos.GetMetaStructSpan())
+    {
+        AddPipelineInputs(inputs, info);
+    }
+
+    for (auto output : args.pPipelines.GetSpan())
+    {
+        table.AddResource(output);
+        for (auto input : inputs)
+        {
+            table.AddResource(output, input);
+        }
+    }
+}
+
+// Binary and key queries can embed a complete pipeline create info in pNext.
+void KeepPipelineInputs(ReferencedResourceTable& table, const Decoded_VkPipelineCreateInfoKHR* info)
+{
+    if (info == nullptr)
+    {
+        return;
+    }
+    Handles inputs;
+    if (const auto* graphics = GetPNextMetaStruct<Decoded_VkGraphicsPipelineCreateInfo>(info->pNext))
+    {
+        AddPipelineInputs(inputs, *graphics);
+    }
+    if (const auto* compute = GetPNextMetaStruct<Decoded_VkComputePipelineCreateInfo>(info->pNext))
+    {
+        AddPipelineInputs(inputs, *compute);
+    }
+    if (const auto* rt = GetPNextMetaStruct<Decoded_VkRayTracingPipelineCreateInfoKHR>(info->pNext))
+    {
+        AddPipelineInputs(inputs, *rt);
+    }
+    for (auto id : inputs)
+    {
+        table.MarkResourceAsUsed(id);
+    }
+}
+} // namespace
+
+void VulkanReferencedResourceConsumerBase::Process_vkCreateGraphicsPipelines(
+    const ApiCallInfo&, args::CreateGraphicsPipelines& args)
+{
+    RecordPipelines(table_, args);
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkCreateComputePipelines(
+    const ApiCallInfo&, args::CreateComputePipelines& args)
+{
+    RecordPipelines(table_, args);
 }
 
 void VulkanReferencedResourceConsumerBase::Process_vkCreateRayTracingPipelinesKHR(
-    const ApiCallInfo& call_info, args::CreateRayTracingPipelinesKHR& args)
+    const ApiCallInfo&, args::CreateRayTracingPipelinesKHR& args)
 {
-    Process_vkCreatePipelines(args.createInfoCount, &args.pCreateInfos, &args.pPipelines);
+    RecordPipelines(table_, args);
 }
 
-void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(const ApiCallInfo& call_info,
-                                                                               args::CreatePipelineBinariesKHR& args)
+void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(
+    const ApiCallInfo&, args::CreatePipelineBinariesKHR& args)
 {
-    // The binaries are made from the pipeline, so its creation must stay.
-    if (const auto* create_info = args.pCreateInfo.GetMetaStructPointer())
+    if (const auto* info = args.pCreateInfo.GetMetaStructPointer())
     {
-        table_.MarkResourceAsUsed(create_info->pipeline);
+        table_.MarkResourceAsUsed(info->pipeline);
+        if (info->pPipelineCreateInfo != nullptr)
+        {
+            KeepPipelineInputs(table_, info->pPipelineCreateInfo->GetMetaStructPointer());
+        }
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineKeyKHR(
+    const ApiCallInfo&, args::GetPipelineKeyKHR& args)
+{
+    KeepPipelineInputs(table_, args.pPipelineCreateInfo.GetMetaStructPointer());
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetPipelineIndirectMemoryRequirementsNV(
+    const ApiCallInfo&, args::GetPipelineIndirectMemoryRequirementsNV& args)
+{
+    if (const auto* info = args.pCreateInfo.GetMetaStructPointer())
+    {
+        table_.MarkResourceAsUsed(info->basePipelineHandle);
     }
 }
 
