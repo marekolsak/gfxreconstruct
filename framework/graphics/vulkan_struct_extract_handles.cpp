@@ -22,7 +22,6 @@
 
 #include "vulkan_struct_extract_handles.h"
 #include "decode/vulkan_pnext_node.h"
-#include "decode/vulkan_pnext_typed_node.h"
 #include "generated/generated_vulkan_struct_decoders.h"
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
@@ -52,17 +51,13 @@ std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
         {
             handle_deps.insert(stages_meta[j].module);
         }
-        auto lib_info_pnext =
-            dynamic_cast<const decode::PNextTypedNode<decode::Decoded_VkPipelineLibraryCreateInfoKHR>*>(
-                create_info_meta.pNext);
-        if (lib_info_pnext != nullptr)
+
+        const auto* library_info =
+            decode::GetPNextMetaStruct<decode::Decoded_VkPipelineLibraryCreateInfoKHR>(create_info_meta.pNext);
+        if (library_info != nullptr)
         {
-            auto library_create_info_meta = reinterpret_cast<const decode::Decoded_VkPipelineLibraryCreateInfoKHR*>(
-                lib_info_pnext->GetMetaStructPointer());
-            for (uint32_t j = 0; j < library_create_info_meta->pLibraries.GetLength(); j++)
-            {
-                handle_deps.insert(library_create_info_meta->pLibraries.GetPointer()[j]);
-            }
+            const auto libraries = library_info->pLibraries.GetSpan();
+            handle_deps.insert(libraries.begin(), libraries.end());
         }
     }
     return handle_deps;
@@ -89,18 +84,6 @@ std::unordered_set<format::HandleId> vulkan_struct_extract_handle_ids(
         if (create_info_meta.stage != nullptr)
         {
             handle_deps.insert(create_info_meta.stage->module);
-        }
-        auto lib_info_pnext =
-            dynamic_cast<const decode::PNextTypedNode<decode::Decoded_VkPipelineLibraryCreateInfoKHR>*>(
-                create_info_meta.pNext);
-        if (lib_info_pnext != nullptr)
-        {
-            auto library_create_info_meta = reinterpret_cast<const decode::Decoded_VkPipelineLibraryCreateInfoKHR*>(
-                lib_info_pnext->GetMetaStructPointer());
-            for (uint32_t j = 0; j < library_create_info_meta->pLibraries.GetLength(); j++)
-            {
-                handle_deps.insert(library_create_info_meta->pLibraries.GetPointer()[j]);
-            }
         }
     }
     return handle_deps;
