@@ -27,6 +27,7 @@
 #include <catch2/catch.hpp>
 
 #include "decode/referenced_resource_table.h"
+#include "decode/vulkan_referenced_resource_consumer_base.h"
 #include "decode/screenshot_controller.h"
 #include "decode/vulkan_screenshot_handler.h"
 #include "decode/vulkan_handle_mapping_util.h"
@@ -43,6 +44,7 @@
 #include "decode/decode_allocator.h"
 #include "decode/vulkan_pnext_node.h"
 
+#include <cstring>
 #include <limits>
 #include <algorithm>
 #include <unordered_set>
@@ -482,6 +484,56 @@ TEST_CASE("ReferencedResourceTable processes executed secondary command buffers"
         REQUIRE(unreferenced.count(kSecondary) == 0);
         REQUIRE(unreferenced.count(kPipeline) == 0);
     }
+}
+
+TEST_CASE("Resource heaps keep images with descriptor usage", "[optimize]")
+{
+    using namespace gfxrecon;
+    decode::DecoderAllocGuard<true>              guard;
+    decode::VulkanReferencedResourceConsumerBase consumer;
+    auto create = [&](format::HandleId id, VkImageUsageFlags usage, const void* next = nullptr) {
+        VkImageCreateInfo info{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        info.usage = usage;
+        info.pNext = next;
+
+        decode::args::CreateImage args{};
+        args.pCreateInfo.SetExternalMemory(&info, 1);
+        const uint32_t attributes = format::PointerAttributes::kIsSingle | format::PointerAttributes::kHasData;
+        uint8_t        encoded[sizeof(attributes) + sizeof(id)];
+        std::memcpy(encoded, &attributes, sizeof(attributes));
+        std::memcpy(encoded + sizeof(attributes), &id, sizeof(id));
+        args.pImage.Decode(encoded, sizeof(encoded));
+        consumer.Process_vkCreateImage({}, args);
+    };
+
+    create(1, VK_IMAGE_USAGE_SAMPLED_BIT);
+    create(2, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    std::unordered_set<format::HandleId> unused;
+    consumer.GetReferencedHandleIds(nullptr, &unused);
+    REQUIRE(unused == std::unordered_set<format::HandleId>{ 1, 2 });
+
+    decode::args::CmdBindResourceHeapEXT bind{};
+    consumer.Process_vkCmdBindResourceHeapEXT({}, bind);
+    create(3, VK_IMAGE_USAGE_STORAGE_BIT);
+    create(4, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+    create(5, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    VkImageUsageFlags2CreateInfoKHR flags{ VK_STRUCTURE_TYPE_IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR };
+    flags.usage = VK_IMAGE_USAGE_2_SAMPLED_BIT_KHR;
+    create(6, 0, &flags);
+    flags.usage = VK_IMAGE_USAGE_2_TRANSFER_SRC_BIT_KHR;
+    create(7, VK_IMAGE_USAGE_SAMPLED_BIT, &flags);
+    VkImageStencilUsageCreateInfo stencil{ VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO };
+    stencil.stencilUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    create(8, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &stencil);
+    VkImageStencilUsage2CreateInfoKHR stencil2{ VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_2_CREATE_INFO_KHR };
+    stencil2.stencilUsage = VK_IMAGE_USAGE_2_SAMPLED_BIT_KHR;
+    create(9, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &stencil2);
+    create(10, VK_IMAGE_USAGE_SAMPLE_WEIGHT_BIT_QCOM);
+    create(11, VK_IMAGE_USAGE_SAMPLE_BLOCK_MATCH_BIT_QCOM);
+
+    unused.clear();
+    consumer.GetReferencedHandleIds(nullptr, &unused);
+    REQUIRE(unused == std::unordered_set<format::HandleId>{ 2, 5, 7 });
 }
 
 TEST_CASE("Pipeline creation dependencies only keep the calls needed by live outputs", "[optimize]")

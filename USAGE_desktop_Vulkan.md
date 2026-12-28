@@ -1245,6 +1245,11 @@ buffer and image objects that were initialized in the state snapshot, but
 were not used by any submitted command buffer, and generate a new capture
 file that omits the data for these unused buffer and image objects.
 
+When a capture binds a resource heap with `vkCmdBindResourceHeapEXT`, the
+optimizer preserves initialization data for all images whose usage allows
+image descriptors. The heap can contain opaque descriptors written before
+the capture started, so the optimizer cannot identify every image it uses.
+
 The tool also detects resources that alias the same device memory and records
 them as resource aliasing groups, one encoded `ResourceAliasingGroupsCommand`
 meta-data block per device. The blocks are stored in the `operation` annotation

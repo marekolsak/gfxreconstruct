@@ -22,6 +22,7 @@
 */
 
 #include "decode/vulkan_referenced_resource_consumer_base.h"
+#include "graphics/vulkan_struct_get_pnext.h"
 #include "util/logging.h"
 
 #include <algorithm>
@@ -88,11 +89,65 @@ void VulkanReferencedResourceConsumerBase::Process_vkCreateBufferView(const ApiC
     }
 }
 
+static bool CanUseImageDescriptor(const VkImageCreateInfo* info)
+{
+    VkImageUsageFlags2KHR usage = info->usage;
+    if (const auto* flags = graphics::vulkan_struct_get_pnext<VkImageUsageFlags2CreateInfoKHR>(info))
+    {
+        usage = flags->usage;
+    }
+
+    if (const auto* stencil2 = graphics::vulkan_struct_get_pnext<VkImageStencilUsage2CreateInfoKHR>(info))
+    {
+        usage |= stencil2->stencilUsage;
+    }
+    else if (const auto* stencil = graphics::vulkan_struct_get_pnext<VkImageStencilUsageCreateInfo>(info))
+    {
+        usage |= stencil->stencilUsage;
+    }
+
+    constexpr VkImageUsageFlags2KHR descriptor_usage =
+        VK_IMAGE_USAGE_2_SAMPLED_BIT_KHR | VK_IMAGE_USAGE_2_STORAGE_BIT_KHR |
+        VK_IMAGE_USAGE_2_INPUT_ATTACHMENT_BIT_KHR | VK_IMAGE_USAGE_2_SAMPLE_WEIGHT_BIT_QCOM |
+        VK_IMAGE_USAGE_2_SAMPLE_BLOCK_MATCH_BIT_QCOM;
+    return (usage & descriptor_usage) != 0;
+}
+
 void VulkanReferencedResourceConsumerBase::Process_vkCreateImage(const ApiCallInfo& call_info, args::CreateImage& args)
 {
     if (!args.pImage.IsNull() && args.pImage.HasData())
     {
-        table_.AddResource(*args.pImage.GetPointer());
+        const auto image = *args.pImage.GetPointer();
+        table_.AddResource(image);
+
+        const auto* info = args.pCreateInfo.GetPointer();
+        if (info != nullptr && CanUseImageDescriptor(info))
+        {
+            if (resource_heap_bound_)
+            {
+                table_.MarkResourceAsUsed(image);
+            }
+            else
+            {
+                pending_heap_images_.push_back(image);
+            }
+        }
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkCmdBindResourceHeapEXT(const ApiCallInfo&,
+                                                                           args::CmdBindResourceHeapEXT&)
+{
+    // A trimmed heap can already contain opaque image descriptors with no recorded writes.
+    // Preserve eligible images created both before and after the first resource heap bind.
+    if (!resource_heap_bound_)
+    {
+        resource_heap_bound_ = true;
+        for (auto image : pending_heap_images_)
+        {
+            table_.MarkResourceAsUsed(image);
+        }
+        pending_heap_images_.clear();
     }
 }
 

@@ -34,6 +34,7 @@
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 GFXRECON_BEGIN_NAMESPACE(gfxrecon)
 GFXRECON_BEGIN_NAMESPACE(decode)
@@ -70,6 +71,8 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkCreateBufferView(const ApiCallInfo& call_info, args::CreateBufferView& args) override;
 
     void Process_vkCreateImage(const ApiCallInfo& call_info, args::CreateImage& args) override;
+
+    void Process_vkCmdBindResourceHeapEXT(const ApiCallInfo& call_info, args::CmdBindResourceHeapEXT& args) override;
 
     void Process_vkCreateImageView(const ApiCallInfo& call_info, args::CreateImageView& args) override;
 
@@ -302,6 +305,9 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
             }
         }
     }
+
+    bool                          resource_heap_bound_ = false;
+    std::vector<format::HandleId> pending_heap_images_;
 
     bool                    loading_state_                  = false;
     bool                    loaded_state_                   = false;
