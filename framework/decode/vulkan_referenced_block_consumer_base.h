@@ -42,6 +42,13 @@ class VulkanReferencedBlockConsumerBase : public VulkanConsumer
 
     const std::unordered_set<uint64_t>& GetUnreferencedBlocks() const { return unreferenced_blocks_; }
 
+    void Process_vkDebugMarkerSetObjectNameEXT(const ApiCallInfo&, args::DebugMarkerSetObjectNameEXT& args) override;
+    void Process_vkDebugMarkerSetObjectTagEXT(const ApiCallInfo&, args::DebugMarkerSetObjectTagEXT& args) override;
+    void Process_vkSetPrivateData(const ApiCallInfo&, args::SetPrivateData& args) override;
+    void Process_vkGetPrivateData(const ApiCallInfo&, args::GetPrivateData& args) override;
+    void Process_vkSetPrivateDataEXT(const ApiCallInfo&, args::SetPrivateDataEXT& args) override;
+    void Process_vkGetPrivateDataEXT(const ApiCallInfo&, args::GetPrivateDataEXT& args) override;
+
     void Process_vkCreateGraphicsPipelines(const ApiCallInfo& call_info, args::CreateGraphicsPipelines& args) override;
 
     void Process_vkCreateComputePipelines(const ApiCallInfo& call_info, args::CreateComputePipelines& args) override;
@@ -71,6 +78,8 @@ class VulkanReferencedBlockConsumerBase : public VulkanConsumer
             return unreferenced_ids_.contains(handle_id);
         });
     }
+
+    void CheckPrivateData(const ApiCallInfo& call_info, VkObjectType type, format::HandleId id);
 
     void set_block_index_unused(uint64_t block_index) { unreferenced_blocks_.insert(block_index); }
 

@@ -91,6 +91,19 @@ bool FileOptimizer::ProcessMethodCall(decode::ParsedBlock& parsed_block)
     return FileTransformer::ProcessMethodCall(parsed_block);
 }
 
+decode::FileTransformer::VisitResult FileOptimizer::FilterMetaData(const decode::SetRayTracingShaderGroupHandlesArgs& args)
+{
+    // The decoder stores the pipeline ID in buffer_id for this metadata command.
+    if (unreferenced_ids_.contains(args.buffer_id))
+    {
+        return WriteAnnotation(format::kAnnotationLabelRemovedResource,
+                               "Removed shader group handles for pipeline " + std::to_string(args.buffer_id))
+                   ? kSuccess
+                   : kError;
+    }
+    return kNeedsPassthrough;
+}
+
 decode::FileTransformer::VisitResult FileOptimizer::FilterMetaData(const decode::InitBufferArgs& args)
 {
     GFXRECON_ASSERT(format::GetMetaDataType(args.meta_data_id) == format::MetaDataType::kInitBufferCommand);

@@ -30,6 +30,62 @@ VulkanReferencedBlockConsumerBase::VulkanReferencedBlockConsumerBase(
     unreferenced_ids_(std::move(unreferenced_ids))
 {}
 
+void VulkanReferencedBlockConsumerBase::Process_vkDebugMarkerSetObjectNameEXT(
+    const ApiCallInfo& call_info, args::DebugMarkerSetObjectNameEXT& args)
+{
+    if (const auto* info = args.pNameInfo.GetMetaStructPointer(); info != nullptr &&
+        info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT &&
+        check_handle_id_unused(info->object))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkDebugMarkerSetObjectTagEXT(
+    const ApiCallInfo& call_info, args::DebugMarkerSetObjectTagEXT& args)
+{
+    if (const auto* info = args.pTagInfo.GetMetaStructPointer(); info != nullptr &&
+        info->decoded_value->objectType == VK_DEBUG_REPORT_OBJECT_TYPE_PIPELINE_EXT &&
+        check_handle_id_unused(info->object))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
+void VulkanReferencedBlockConsumerBase::CheckPrivateData(const ApiCallInfo& call_info,
+                                                         VkObjectType       type,
+                                                         format::HandleId   id)
+{
+    if (type == VK_OBJECT_TYPE_PIPELINE && check_handle_id_unused(id))
+    {
+        set_block_index_unused(call_info.index);
+    }
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkSetPrivateData(
+    const ApiCallInfo& call_info, args::SetPrivateData& args)
+{
+    CheckPrivateData(call_info, args.objectType, args.objectHandle);
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkGetPrivateData(
+    const ApiCallInfo& call_info, args::GetPrivateData& args)
+{
+    CheckPrivateData(call_info, args.objectType, args.objectHandle);
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkSetPrivateDataEXT(
+    const ApiCallInfo& call_info, args::SetPrivateDataEXT& args)
+{
+    CheckPrivateData(call_info, args.objectType, args.objectHandle);
+}
+
+void VulkanReferencedBlockConsumerBase::Process_vkGetPrivateDataEXT(
+    const ApiCallInfo& call_info, args::GetPrivateDataEXT& args)
+{
+    CheckPrivateData(call_info, args.objectType, args.objectHandle);
+}
+
 void VulkanReferencedBlockConsumerBase::Process_vkCreateGraphicsPipelines(const ApiCallInfo&             call_info,
                                                                           args::CreateGraphicsPipelines& args)
 {

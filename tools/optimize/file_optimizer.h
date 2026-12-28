@@ -47,6 +47,7 @@ class FileOptimizer : public decode::FileTransformer
     VisitResult FilterMetaData(const decode::InitBufferArgs& args);
     VisitResult FilterMetaData(const decode::InitImageArgs& args);
     VisitResult FilterMetaData(const decode::InitTensorArgs& args);
+    VisitResult FilterMetaData(const decode::SetRayTracingShaderGroupHandlesArgs& args);
 
     template <typename Args>
     VisitResult FilterMetaData(const Args& args)
