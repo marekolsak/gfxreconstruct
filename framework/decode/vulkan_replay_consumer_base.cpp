@@ -15209,10 +15209,8 @@ std::function<decode::handle_create_result_t<VkPipeline>()> VulkanReplayConsumer
     bool avoid_async_op = pipeline_cache_info != nullptr && pipeline_cache_info->handle != VK_NULL_HANDLE &&
                           pipeline_cache_info->requires_external_synchronization;
 
-    // avoid async operations when VK_PIPELINE_COMPILE_REQUIRED was returned during capture
-    avoid_async_op = avoid_async_op || SkipPipelineCreationForCompileRequired(returnValue, pPipelines);
-
-    if (avoid_async_op)
+    // A failed batch may have no first pipeline ID to wait on.
+    if (avoid_async_op || returnValue != VK_SUCCESS)
     {
         return {};
     }
@@ -15341,10 +15339,8 @@ std::function<handle_create_result_t<VkPipeline>()> VulkanReplayConsumerBase::As
     bool avoid_async_op = pipeline_cache_info != nullptr && pipeline_cache_info->handle != VK_NULL_HANDLE &&
                           pipeline_cache_info->requires_external_synchronization;
 
-    // avoid async operations when VK_PIPELINE_COMPILE_REQUIRED was returned during capture
-    avoid_async_op = avoid_async_op || SkipPipelineCreationForCompileRequired(returnValue, pPipelines);
-
-    if (avoid_async_op)
+    // A failed batch may have no first pipeline ID to wait on.
+    if (avoid_async_op || returnValue != VK_SUCCESS)
     {
         return {};
     }
@@ -15466,9 +15462,9 @@ std::function<handle_create_result_t<VkPipeline>()> VulkanReplayConsumerBase::As
     bool avoid_async_op = pipeline_cache_info != nullptr && pipeline_cache_info->handle != VK_NULL_HANDLE &&
                           pipeline_cache_info->requires_external_synchronization;
     avoid_async_op = avoid_async_op || deferred_operation_info != nullptr;
-    avoid_async_op = avoid_async_op || SkipPipelineCreationForCompileRequired(returnValue, pPipelines);
 
-    if (avoid_async_op || createInfoCount == 0)
+    // A failed batch may have no first pipeline ID to wait on.
+    if (avoid_async_op || returnValue != VK_SUCCESS || createInfoCount == 0)
     {
         return {};
     }
