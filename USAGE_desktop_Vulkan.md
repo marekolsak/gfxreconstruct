@@ -1259,6 +1259,12 @@ The pass runs by default. Pass `--no-aliasing-metadata` to leave the groups out.
 Groups already in the input are always removed, so re-optimizing a file never
 keeps a stale set.
 
+The optimizer removes unused graphics, compute and ray tracing pipelines and
+unused shader modules. It keeps a pipeline creation call in full if any output
+is needed, including the shader modules, base pipelines and libraries used by
+that call. Sharing a shader or library with a live pipeline does not by itself
+keep an unused pipeline. Failed and deferred creation calls are preserved.
+
 The tool also drops descriptor sets that no recorded command buffer binds: their
 allocation, updates, freeing and debug names. A trimmed capture allocates and
 fills every set the application has, and a frame binds only a fraction of them.
