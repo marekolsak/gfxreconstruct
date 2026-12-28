@@ -509,6 +509,14 @@ TEST_CASE("Pipeline creation dependencies only keep the calls needed by live out
         table.GetReferencedHandleIds(nullptr, &dead);
         REQUIRE(dead == std::unordered_set<HandleId>{ unused, unused_shader });
     }
+
+    SECTION("a library used directly does not keep any of its consumers")
+    {
+        table.MarkResourceAsUsed(library);
+        std::unordered_set<HandleId> live;
+        table.GetReferencedHandleIds(&live, nullptr);
+        REQUIRE(live == std::unordered_set<HandleId>{ library, shader });
+    }
 }
 
 TEST_CASE("ReferencedResourceTable classifies child resources by their parents", "[optimize]")

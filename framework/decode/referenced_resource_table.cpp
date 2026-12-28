@@ -104,7 +104,10 @@ void ReferencedResourceTable::AddCreationBatch(std::span<const format::HandleId>
     }
     for (const auto id : inputs)
     {
-        AddResource(first, id);
+        if (id != format::kNullHandleId)
+        {
+            dependencies.push_back(id);
+        }
     }
 }
 

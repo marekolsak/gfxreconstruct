@@ -46,6 +46,8 @@ class ReferencedResourceTable
     void AddResource(size_t parent_id_count, const format::HandleId* parent_ids, format::HandleId resource_id);
 
     // Outputs must be nonempty and contain only valid IDs.
+    // A live output keeps the entire creation call and its inputs. Using an input alone
+    // must not keep every call that happens to share it.
     void AddCreationBatch(std::span<const format::HandleId> outputs, std::span<const format::HandleId> inputs);
 
     void AddResourceToContainer(format::HandleId container_id,
