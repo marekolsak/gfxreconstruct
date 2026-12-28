@@ -159,6 +159,12 @@ class VulkanReferencedResourceConsumerBase : public VulkanConsumer
     void Process_vkCreatePipelineBinariesKHR(const ApiCallInfo&               call_info,
                                              args::CreatePipelineBinariesKHR& args) override;
 
+    void Process_vkCreateIndirectExecutionSetEXT(
+        const ApiCallInfo&, args::CreateIndirectExecutionSetEXT& args) override;
+    void Process_vkUpdateIndirectExecutionSetPipelineEXT(
+        const ApiCallInfo&, args::UpdateIndirectExecutionSetPipelineEXT& args) override;
+    void Process_vkGetGeneratedCommandsMemoryRequirementsEXT(
+        const ApiCallInfo&, args::GetGeneratedCommandsMemoryRequirementsEXT& args) override;
     void Process_vkGetShaderInfoAMD(const ApiCallInfo&, args::GetShaderInfoAMD& args) override;
     void Process_vkCompileDeferredNV(const ApiCallInfo&, args::CompileDeferredNV& args) override;
     void Process_vkGetRayTracingShaderGroupHandlesNV(

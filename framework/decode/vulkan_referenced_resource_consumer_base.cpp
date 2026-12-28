@@ -989,6 +989,40 @@ void VulkanReferencedResourceConsumerBase::Process_vkCreatePipelineBinariesKHR(c
     }
 }
 
+void VulkanReferencedResourceConsumerBase::Process_vkCreateIndirectExecutionSetEXT(
+    const ApiCallInfo&, args::CreateIndirectExecutionSetEXT& args)
+{
+    const auto* info = args.pCreateInfo.GetMetaStructPointer();
+    if (info != nullptr && info->info != nullptr && info->info->pPipelineInfo != nullptr)
+    {
+        if (const auto* pipeline = info->info->pPipelineInfo->GetMetaStructPointer())
+        {
+            table_.MarkResourceAsUsed(pipeline->initialPipeline);
+        }
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkUpdateIndirectExecutionSetPipelineEXT(
+    const ApiCallInfo&, args::UpdateIndirectExecutionSetPipelineEXT& args)
+{
+    for (const auto& write : args.pExecutionSetWrites.GetMetaStructSpan())
+    {
+        table_.MarkResourceAsUsed(write.pipeline);
+    }
+}
+
+void VulkanReferencedResourceConsumerBase::Process_vkGetGeneratedCommandsMemoryRequirementsEXT(
+    const ApiCallInfo&, args::GetGeneratedCommandsMemoryRequirementsEXT& args)
+{
+    if (const auto* info = args.pInfo.GetMetaStructPointer())
+    {
+        if (const auto* pipeline = GetPNextMetaStruct<Decoded_VkGeneratedCommandsPipelineInfoEXT>(info->pNext))
+        {
+            table_.MarkResourceAsUsed(pipeline->pipeline);
+        }
+    }
+}
+
 void VulkanReferencedResourceConsumerBase::Process_vkGetShaderInfoAMD(
     const ApiCallInfo&, args::GetShaderInfoAMD& args)
 {
