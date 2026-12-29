@@ -275,6 +275,7 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
                                Mode::Remapped,
                                Mode::Ratio,
                                Mode::Mixed);
+    const bool higher = (mode == Mode::Ratio || mode == Mode::Mixed || mode == Mode::Multiple) && GENERATE(false, true);
     const bool custom = (mode == Mode::Ratio || mode == Mode::Mixed) && GENERATE(false, true);
     const bool                             waves     = mode != Mode::Timestamps;
     const char*                            extension = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
@@ -328,6 +329,17 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
             {
                 names.push_back({ "Waves", {} });
                 names.push_back({ "Shaders:Waves", custom ? "Shaders:Wave Cycles:Inverse" : "Shaders:Wave Cycles" });
+            }
+        }
+        if (higher)
+        {
+            if (mode == Mode::Multiple)
+            {
+                names[3].numerator += '+';
+            }
+            else
+            {
+                names.back().denominator += '+';
             }
         }
         profiler.EnableCounters(queue.parent, VK_NULL_HANDLE, MakeInstanceTable(), create, names, calls);
@@ -387,16 +399,21 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
                     CHECK(row[7] == inverse);
                 }
             };
-            check(custom ? "WaitIFetch" : "WaveCycles/Waves",
-                  "Waves",
-                  custom ? "Inverse" : "Shaders:Waves/Shaders:WaveCycles");
+            auto check_header = [&]() {
+                std::string ratio   = custom ? "WaitIFetch" : "WaveCycles/Waves";
+                std::string inverse = custom ? "Inverse" : "Shaders:Waves/Shaders:WaveCycles";
+                if (higher)
+                {
+                    (mixed ? inverse : ratio) += '+';
+                }
+                check(ratio, "Waves", inverse);
+            };
+            check_header();
             check("33.33%", "3", "300.00%");
             check("0.00%", "7", "-");
             check(mixed ? "60.00%" : "-", "5", "166.67%");
             CHECK(fields().empty());
-            check(custom ? "WaitIFetch" : "WaveCycles/Waves",
-                  "Waves",
-                  custom ? "Inverse" : "Shaders:Waves/Shaders:WaveCycles");
+            check_header();
             check("33.33%", "3", "300.00%");
             check(mixed ? "25.00%" : "0.00%", "12", "400.00%");
             check(mixed ? "26.67%" : "10.00%", "15", "375.00%");
@@ -415,8 +432,9 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
         }
         else
         {
-            const std::vector<std::string> header{ "Frame",      "Queue",     "Type",    "CmdBuf",  "Time_us", "Waves",
-                                                   "WaveCycles", "GPUBusy_%", "Reads_B", "A:Delta", "B:Delta" };
+            const std::vector<std::string> header{ "Frame", "Queue", "Type", "CmdBuf", "Time_us", "Waves",
+                                                   "WaveCycles", "GPUBusy_%", higher ? "Reads_B+" : "Reads_B",
+                                                   "A:Delta", "B:Delta" };
             const std::vector<std::string> graphics{ "1",          "3",          "graphics",
                                                      "42",         "1.60",       "18446744073709551615",
                                                      "5000000000", "12.75",      "123",
@@ -561,6 +579,12 @@ TEST_CASE("Counter selection errors are reported before acquiring the profiling 
         const char* error = "--add-perf-counter-ratio header must not contain whitespace";
         CHECK_THROWS_WITH(enable({ { "Waves", "Wave Cycles:Wait IFetch" } }), error);
         CHECK_THROWS_WITH(enable({ { "Waves", "Shaders:Wave Cycles:Wait\tIFetch" } }), error);
+    }
+    SECTION("A direction marker cannot replace a name")
+    {
+        CHECK_THROWS_AS(enable({ { "+", {} } }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", "+" } }), VulkanProfilingError);
+        CHECK_THROWS_AS(enable({ { "Waves", "Waves:+" } }), VulkanProfilingError);
     }
     SECTION("Empty ratio header or denominator")
     {

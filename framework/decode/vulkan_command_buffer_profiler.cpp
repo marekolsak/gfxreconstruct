@@ -320,10 +320,23 @@ void VulkanCommandBufferProfiler::EnableCounters(VkDevice                       
     // (category:name) takes precedence over a custom header (name:header).
     auto                     requests = options;
     std::vector<std::string> headers(requests.size());
+    std::vector<bool>        higher_is_better(requests.size());
     for (size_t col = 0; col < requests.size(); ++col)
     {
-        auto&      denominator = requests[col].denominator;
-        const auto colon       = denominator.rfind(':');
+        // The marker belongs to the result column, never to a Vulkan counter name.
+        auto& denominator = requests[col].denominator;
+        auto& last        = denominator.empty() ? requests[col].numerator : denominator;
+        if (last.ends_with('+'))
+        {
+            last.pop_back();
+            if (last.empty())
+            {
+                throw VulkanProfilingError("Expected a performance counter name before '+'");
+            }
+            higher_is_better[col] = true;
+        }
+
+        const auto colon = denominator.rfind(':');
         if (colon == std::string::npos)
         {
             continue;
@@ -421,6 +434,10 @@ void VulkanCommandBufferProfiler::EnableCounters(VkDevice                       
             else if (column.IsRatio())
             {
                 column.name += "/" + column.denominator.name;
+            }
+            if (higher_is_better[col])
+            {
+                column.name += '+';
             }
             column.width = std::max(column.width, static_cast<int>(column.name.size()));
             found[col] = true;

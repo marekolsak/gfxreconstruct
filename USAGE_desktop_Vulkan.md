@@ -615,8 +615,8 @@ gfxrecon-replay         [-h | --help] [--version] [--cpu-mask <binary-mask>] [--
                         [--pause-frame <N>] [--paused]
                         [--loop-frame <N>] [--loop-count <N>]
                         [--profile-cmdbuf [--remap-compute-on-gfx]
-                         [--add-perf-counter <[category:]name>]...
-                         [--add-perf-counter-ratio=<name1>/<name2>[:header]]...]
+                         [--add-perf-counter <[category:]name>[+]]...
+                         [--add-perf-counter-ratio=<name1>/<name2>[:header][+]]...]
                         [--sync] [--screenshot-all]
                         [--screenshots <N1(-N2),...>] [--screenshot-format <format>]
                         [--screenshot-dir <dir>] [--screenshot-prefix <file-prefix>]
@@ -772,9 +772,9 @@ Optional arguments:
   --surface-index <N>   Restrict rendering to the Nth surface object created.
                         Used with captures that include multiple surfaces.  Default
                         is -1 (render to all surfaces).
-  --add-perf-counter <[category:]name>
+  --add-perf-counter <[category:]name>[+]
                         Add a column to --profile-cmdbuf. Repeat for more counters.
-  --add-perf-counter-ratio=<name1>/<name2>[:header]
+  --add-perf-counter-ratio=<name1>/<name2>[:header][+]
                         Add a percentage column for 100 * name1 / name2.
                         Requires --profile-cmdbuf. Repeat for more ratios.
   --remap-compute-on-gfx
@@ -1024,6 +1024,14 @@ gfxrecon-replay --profile-cmdbuf --add-perf-counter-ratio=wait_ifetch_cycles/wav
 
 A matching `category:name` denominator takes precedence over `name:header`.
 Use `category:name:header` to give a qualified denominator a custom heading.
+
+Append `+` to either option value to mark a counter where higher is better.
+For a ratio, put the marker after the denominator or custom header, as in
+`--add-perf-counter-ratio=hits/requests:HitRate+`. The marker follows any
+unit suffix in the output. Use the same marker in both runs.
+`replay_report.py` colors increases green and decreases red for marked
+columns and uses the opposite colors for all other columns. The marker
+leaves the values unchanged.
 
 Mix and repeat both options to choose the column order. Shared counters
 are queried once. Frame and replay percentages use the ratio of the sums
