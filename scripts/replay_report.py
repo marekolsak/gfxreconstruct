@@ -18,7 +18,11 @@ Behavior for future edits and regeneration:
   Display filters never change these aggregates.
 - Mark changes below --noise times sqrt(CV1^2/n1 + CV2^2/n2) with ~.
   Estimate n from Finished lines. Skip this heuristic without both CVs and
-  run counts. Color timing decreases green and increases red.
+  run counts. Dim changes marked with ~.
+- Color decreases green and increases red for timings and counters.
+  Reverse the colors for counters with a trailing + in the original
+  heading. Keep the marker in the name before any occurrence number.
+  This affects only colors, including the mean or geomean row.
 - --color=auto (default) uses ANSI colors and dimming only on terminals.
   --color=always forces them even in pipes. --color=never and --no-color
   disable both.
@@ -50,6 +54,7 @@ class Report:
     headings: list
     rows: dict
     runs: Counter
+    higher_is_better: set
 
 
 def number(text):
@@ -105,9 +110,13 @@ def read_report(path):
     # Keep repeated custom counter names separate, including names shared with timings.
     headings = []
     seen = Counter()
-    for name in names:
+    higher_is_better = set()
+    for name, kind in zip(names, kinds):
         seen[name] += 1
-        headings.append(name if seen[name] == 1 else f"{name}#{seen[name]}")
+        key = name if seen[name] == 1 else f"{name}#{seen[name]}"
+        headings.append(key)
+        if kind == "Avg" and name.endswith("+"):
+            higher_is_better.add(key)
     if len(set(headings)) != len(headings):
         raise ValueError(f"{path}: ambiguous counter headings after numbering duplicates")
 
@@ -127,7 +136,7 @@ def read_report(path):
                 key: reading(value, cv, kind)
                 for key, value, cv, kind in zip(headings, cells[::2], cells[1::2], kinds)
             }
-    return Report(headings, rows, runs)
+    return Report(headings, rows, runs, higher_is_better)
 
 
 @dataclass(frozen=True)
@@ -223,7 +232,7 @@ def aggregate(changes, absolute):
     return format_delta(percent, "%"), str(len(ratios))
 
 
-def print_table(title, headings, rows, footer=(), colors=()):
+def print_table(title, headings, rows, footer=(), higher_is_better=None):
     names = [title, *rows, *(name for name, _ in footer)]
     left = max(map(len, names))
     widths = [max(map(len, column)) for column in zip(headings, *rows.values(), *(r for _, r in footer))]
@@ -232,11 +241,14 @@ def print_table(title, headings, rows, footer=(), colors=()):
         parts = [name.ljust(left)]
         for index, (text, width) in enumerate(zip(cells, widths)):
             field = text.rjust(width)
-            if highlight and colors:
+            if highlight and higher_is_better is not None:
                 if text.startswith("~"):
                     field = f"\033[2m{field}\033[0m"
-                elif colors[index] and text not in (".", "-"):
-                    color = 32 if text.startswith("-") else 31
+                elif text not in (".", "-"):
+                    improved = text.startswith("-")
+                    if headings[index] in higher_is_better:
+                        improved = not improved
+                    color = 32 if improved else 31
                     field = f"\033[{color}m{field}\033[0m"
             parts.append(field)
         print("  ".join(parts))
@@ -303,10 +315,11 @@ def report(before, after, options):
     means, counts = zip(*(aggregate([r[key] for r in rows.values()], options.absolute) for key in headings))
     label = "Mean" if options.absolute else "Geomean"
     footer = [(label, means), (f"Traces in {label.lower()}", counts)]
-    colors = []
+    higher_is_better = None
     if options.color == "always" or (options.color == "auto" and sys.stdout.isatty()):
-        colors = [any(r[key].old.unit == "ms" for r in rows.values()) for key in headings]
-    print_table("ABSOLUTE DELTAS" if options.absolute else "PERCENTAGE DELTAS", headings, cells, footer, colors)
+        higher_is_better = before.higher_is_better
+    title = "ABSOLUTE DELTAS" if options.absolute else "PERCENTAGE DELTAS"
+    print_table(title, headings, cells, footer, higher_is_better)
     if any(text.startswith("~") for row in cells.values() for text in row):
         print(f"~ below {options.noise:g}x estimated noise (using completed run counts)")
     if options.cv:
