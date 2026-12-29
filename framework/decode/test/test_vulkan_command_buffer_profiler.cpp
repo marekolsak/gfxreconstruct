@@ -34,7 +34,10 @@ VKAPI_ATTR VkResult VKAPI_CALL EnumerateCounters(VkPhysicalDevice,
         VkPerformanceCounterUnitKHR    unit = VK_PERFORMANCE_COUNTER_UNIT_GENERIC_KHR;
     };
     static const Counter available[] = {
-        { "Shaders", "Wave Cycles", VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR },
+        { "Shaders",
+          "Wave Cycles",
+          VK_PERFORMANCE_COUNTER_STORAGE_FLOAT64_KHR,
+          VK_PERFORMANCE_COUNTER_UNIT_CYCLES_KHR },
         { "Shaders", "Waves", VK_PERFORMANCE_COUNTER_STORAGE_UINT64_KHR },
         { "Shaders",
           "GPU Busy",
@@ -433,7 +436,7 @@ TEST_CASE("Command buffer timestamp pairs belong to recordings", "[vulkan_profil
         else
         {
             const std::vector<std::string> header{ "Frame", "Queue", "Type", "CmdBuf", "Time_us", "Waves",
-                                                   "WaveCycles", "GPUBusy_%", higher ? "Reads_B+" : "Reads_B",
+                                                   "WaveCycles", "GPUBusy", higher ? "Reads+" : "Reads",
                                                    "A:Delta", "B:Delta" };
             const std::vector<std::string> graphics{ "1",          "3",          "graphics",
                                                      "42",         "1.60",       "18446744073709551615",

@@ -68,35 +68,6 @@ static std::string NormalizeCounter(std::string name)
     return name;
 }
 
-static const char* UnitSuffix(VkPerformanceCounterUnitKHR unit)
-{
-    switch (unit)
-    {
-        case VK_PERFORMANCE_COUNTER_UNIT_PERCENTAGE_KHR:
-            return "_%";
-        case VK_PERFORMANCE_COUNTER_UNIT_NANOSECONDS_KHR:
-            return "_ns";
-        case VK_PERFORMANCE_COUNTER_UNIT_BYTES_KHR:
-            return "_B";
-        case VK_PERFORMANCE_COUNTER_UNIT_BYTES_PER_SECOND_KHR:
-            return "_B/s";
-        case VK_PERFORMANCE_COUNTER_UNIT_KELVIN_KHR:
-            return "_K";
-        case VK_PERFORMANCE_COUNTER_UNIT_WATTS_KHR:
-            return "_W";
-        case VK_PERFORMANCE_COUNTER_UNIT_VOLTS_KHR:
-            return "_V";
-        case VK_PERFORMANCE_COUNTER_UNIT_AMPS_KHR:
-            return "_A";
-        case VK_PERFORMANCE_COUNTER_UNIT_HERTZ_KHR:
-            return "_Hz";
-        case VK_PERFORMANCE_COUNTER_UNIT_CYCLES_KHR:
-            return "_cycles";
-        default:
-            return "";
-    }
-}
-
 namespace
 {
 // A single reading can already be UINT64_MAX. Split integer sums at 18
@@ -381,7 +352,6 @@ void VulkanCommandBufferProfiler::EnableCounters(VkDevice                       
                 std::erase(operand.name, ' ');
                 operand.category = NormalizeCounter(desc.category);
                 operand.unit     = counter.unit;
-                operand.name += UnitSuffix(operand.unit);
             }
             else if (operand.category != NormalizeCounter(desc.category) || operand.unit != counter.unit)
             {

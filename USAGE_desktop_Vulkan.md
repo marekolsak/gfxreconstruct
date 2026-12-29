@@ -994,10 +994,11 @@ gfxrecon-replay --profile-cmdbuf --add-perf-counter wave_cycles --add-perf-count
 ```
 
 Counter names ignore case, and underscores match spaces. Use `category:name`
-to distinguish counters with the same name. For example, `"Shaders:Wave Cycles"`
-selects the sum of cycles across shader waves. The column heading includes
-the unit for counters with a specific Vulkan unit. A dash means the queue
-family does not expose that counter.
+to distinguish counters with the same name. Column headings omit spaces
+and preserve explicit category qualifiers. For example, `"Shaders:Wave Cycles"`
+selects the sum of cycles across shader waves and appears as
+`Shaders:WaveCycles`. A dash means the queue family does not expose that
+counter.
 
 The frame summary repeats the counter columns after `All_us`. Each raw counter
 column sums finite readings across command buffers in the frame. The
@@ -1008,7 +1009,7 @@ summed, so they can exceed 100% or the device's peak rate.
 Use `--add-perf-counter-ratio` to display a percentage in a single column.
 For example, the following command prints `Waves/WaveCycles` with values
 such as `12.50%`. Both names follow the same rules as `--add-perf-counter`,
-including category qualifiers and unit suffixes in the heading.
+including category qualifiers.
 
 ```sh
 gfxrecon-replay --profile-cmdbuf --add-perf-counter-ratio=waves/wave_cycles capture.gfxr
@@ -1027,8 +1028,7 @@ Use `category:name:header` to give a qualified denominator a custom heading.
 
 Append `+` to either option value to mark a counter where higher is better.
 For a ratio, put the marker after the denominator or custom header, as in
-`--add-perf-counter-ratio=hits/requests:HitRate+`. The marker follows any
-unit suffix in the output. Use the same marker in both runs.
+`--add-perf-counter-ratio=hits/requests:HitRate+`. Use the same marker in both runs.
 `replay_report.py` colors increases green and decreases red for marked
 columns and uses the opposite colors for all other columns. The marker
 leaves the values unchanged.
